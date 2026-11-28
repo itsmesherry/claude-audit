@@ -55,7 +55,7 @@ With an API key, Claude reviews all seven categories: security, quality, perform
 
 ### What it is not
 
-The static rules are regular expressions. They catch common mistakes quickly, and they also produce false positives, for example `eval(` inside a comment. The dependency list is short and hand-maintained, so it is no replacement for `npm audit` or a real vulnerability scanner. The AI audit is a second opinion from a model, with the usual caveat that it can be wrong. Known gaps are listed in [TODO.md](TODO.md).
+The static rules are regular expressions. They catch common mistakes quickly, and they also produce false positives, for example `eval(` inside a comment. The dependency list is short and hand-maintained, so it is no replacement for `npm audit` or a real vulnerability scanner. The AI audit is a second opinion from a model, with the usual caveat that it can be wrong. Known gaps are tracked as [GitHub issues](https://github.com/itsmesherry/claude-audit/issues).
 
 ## Sample output
 
