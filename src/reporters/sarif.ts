@@ -26,6 +26,16 @@ const SECURITY_SEVERITY: Partial<Record<Severity, string>> = {
   low: '2.0',
 };
 
+interface SarifRule {
+  id: string;
+  name: string;
+  shortDescription: { text: string };
+  properties: {
+    tags: string[];
+    'security-severity'?: string;
+  };
+}
+
 function ruleId(f: Finding): string {
   const slug = f.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   return `${f.category}/${f.cwe ?? slug}`;
@@ -39,7 +49,7 @@ function uri(report: AuditReport, file: string): string {
 }
 
 export function buildSarif(report: AuditReport): object {
-  const rules = new Map<string, object>();
+  const rules = new Map<string, SarifRule>();
   const results: object[] = [];
 
   for (const f of report.allFindings) {
@@ -49,8 +59,9 @@ export function buildSarif(report: AuditReport): object {
     if (!file) continue;
 
     const id = ruleId(f);
-    if (!rules.has(id)) {
-      const severity = f.category === 'security' ? SECURITY_SEVERITY[f.severity] : undefined;
+    const severity = f.category === 'security' ? SECURITY_SEVERITY[f.severity] : undefined;
+    const existing = rules.get(id);
+    if (!existing) {
       rules.set(id, {
         id,
         name: f.title,
@@ -60,6 +71,11 @@ export function buildSarif(report: AuditReport): object {
           ...(severity ? { 'security-severity': severity } : {}),
         },
       });
+    } else if (severity) {
+      const current = existing.properties['security-severity'];
+      if (!current || Number(severity) > Number(current)) {
+        existing.properties['security-severity'] = severity;
+      }
     }
 
     results.push({
@@ -72,7 +88,10 @@ export function buildSarif(report: AuditReport): object {
           ...(f.line ? { region: { startLine: f.line } } : {}),
         },
       }],
-      ...(f.confidence ? { properties: { confidence: f.confidence } } : {}),
+      properties: {
+        severity: f.severity,
+        ...(f.confidence ? { confidence: f.confidence } : {}),
+      },
     });
   }
 
