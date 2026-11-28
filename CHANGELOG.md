@@ -7,6 +7,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- The agentic audit no longer stops after a few turns while most of its budget
+  is left. If Claude submits before half its turns and tokens are used, and its
+  own coverage lists areas it did not check, it is asked once to keep going.
+
+### Fixed
+
+- An agentic audit whose last turn both called `finalize_audit` and went over
+  `--max-budget` threw the finished audit away and fell back to static results.
+  That audit is now kept.
+
+### Security
+
+- The GitHub Action ran `npx claude-audit@latest`, so pinning the action to a
+  tag or SHA did not pin the code it ran. It now runs the version in the
+  action's own `package.json`.
+- The agent's tools no longer send credential files to the Anthropic API.
+  `read_file` refuses `.env` (but not `.env.example`), private keys, `.npmrc`,
+  `.netrc`, `credentials.json`, files under `.ssh/` or `.aws/` and similar,
+  including through a symlink, and `search_code` and `list_files` skip them.
+  Tokens and connection-string passwords in other files are masked before
+  Claude sees them.
+
 ## [0.5.0] - 2026-11-02
 
 ### Added

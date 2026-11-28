@@ -161,13 +161,39 @@ describe('runAgentLoop', () => {
 
     const result = await runAgentLoop(
       ctx,
-      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 5, maxBudgetTokens: 500_000 },
+      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 2, maxBudgetTokens: 500_000 }, // turn 1 of 2 is not early
       {},
       'Audit this project.',
     );
 
     expect(result.dismissed).toEqual([{ finding: ctx.staticFindings[0], reason: 'The match is inside a comment.' }]);
     expect(result.coverage).toEqual({ checked: ['eval usage'], notChecked: ['tests/'] });
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('pushes back once on an early finalize that leaves areas unchecked', async () => {
+    const { ctx, tmpDir } = makeCtx();
+    const early = { ...validFinalPayload(), coverage: { checked: ['a.js'], not_checked: ['b.js', 'c.js'] } };
+    scriptResponse(buildMessage({ toolUses: [{ id: 'tu_1', name: 'finalize_audit', input: early as any }] }));
+    scriptResponse(buildMessage({ toolUses: [{ name: 'read_file', input: { path: 'index.ts' } }] }));
+    scriptResponse(buildMessage({ toolUses: [{ name: 'finalize_audit', input: early as any }] }));
+
+    const result = await runAgentLoop(
+      ctx,
+      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 20, maxBudgetTokens: 500_000 },
+      {},
+      'Audit this project.',
+    );
+
+    // First finalize is refused with an error tool_result; the second (still early) is accepted
+    const refusal = streamCalls[1].messages
+      .flatMap((m: any) => (Array.isArray(m.content) ? m.content : []))
+      .find((b: any) => b.tool_use_id === 'tu_1');
+    expect(refusal.is_error).toBe(true);
+    expect(refusal.content).toMatch(/Not finalized.*b\.js; c\.js/);
+    expect(result.trace.summary.stopReason).toBe('completed');
+    expect(result.trace.summary.turns).toBe(3);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -256,6 +282,28 @@ describe('runAgentLoop', () => {
 
     expect(result.trace.summary.stopReason).toBe('max_budget');
     expect(result.trace.summary.stopDetail).toMatch(/Token budget exceeded/);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keeps a finalize_audit that arrives on the turn that goes over budget', async () => {
+    const { ctx, tmpDir } = makeCtx();
+    scriptResponse(buildMessage({
+      toolUses: [{ name: 'finalize_audit', input: validFinalPayload() as any }],
+      usage: { input_tokens: 600, output_tokens: 500 },
+    }));
+
+    const result = await runAgentLoop(
+      ctx,
+      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 10, maxBudgetTokens: 1_000 },
+      {},
+      'Audit this project.',
+    );
+
+    expect(result.finalized).toBe(true);
+    expect(result.trace.summary.stopReason).toBe('completed');
+    expect(result.trace.summary.stopDetail).toMatch(/over the token budget/);
+    expect(result.categories[0].category).toBe('security');
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
