@@ -167,6 +167,58 @@ describe('TOOL_EXECUTORS', () => {
     });
   });
 
+  describe('credential files', () => {
+    // Built at runtime so the secret scanner does not flag this test file
+    const token = 'sk-ant-' + 'x'.repeat(24);
+
+    it('refuses to read .env, keys and files under .ssh, but allows .env.example', async () => {
+      fs.writeFileSync(path.join(root, '.env'), `ANTHROPIC_API_KEY=${token}\n`);
+      fs.writeFileSync(path.join(root, 'server.pem'), 'key');
+      fs.mkdirSync(path.join(root, '.ssh'));
+      fs.writeFileSync(path.join(root, '.ssh/config'), 'Host x');
+      fs.writeFileSync(path.join(root, '.env.example'), 'ANTHROPIC_API_KEY=\n');
+      const ctx = makeCtx(root);
+      for (const p of ['.env', './.env', 'server.pem', '.ssh/config']) {
+        const res = await TOOL_EXECUTORS.read_file(ctx, { path: p });
+        expect(res.isError).toBe(true);
+        expect(res.content).toMatch(/credential file/);
+        expect(res.content).not.toContain(token);
+      }
+      expect((await TOOL_EXECUTORS.read_file(ctx, { path: '.env.example' })).isError).toBe(false);
+    });
+
+    it('refuses a harmless-looking symlink that leads to .env', async () => {
+      fs.writeFileSync(path.join(root, '.env'), `KEY=${token}\n`);
+      fs.symlinkSync(path.join(root, '.env'), path.join(root, 'notes.txt'));
+      const res = await TOOL_EXECUTORS.read_file(makeCtx(root), { path: 'notes.txt' });
+      expect(res.isError).toBe(true);
+      expect(res.content).not.toContain(token);
+    });
+
+    it('keeps credential files out of search_code and list_files', async () => {
+      fs.writeFileSync(path.join(root, '.env'), `KEY=${token}\n`);
+      fs.writeFileSync(path.join(root, 'id_rsa'), `KEY=${token}\n`);
+      const ctx = makeCtx(root);
+      const search = await TOOL_EXECUTORS.search_code(ctx, { pattern: 'KEY', file_pattern: '{.env,id_rsa}' });
+      expect(search.content).not.toContain(token);
+      expect(search.content).toMatch(/No matches/);
+      const list = await TOOL_EXECUTORS.list_files(ctx, { pattern: '{.env,id_rsa}' });
+      expect(list.content).not.toMatch(/\.env|id_rsa/);
+    });
+
+    it('masks tokens in ordinary source returned by read_file and search_code', async () => {
+      fs.writeFileSync(path.join(root, 'config.ts'), `export const key = "${token}";\n`);
+      const ctx = makeCtx(root);
+      const read = await TOOL_EXECUTORS.read_file(ctx, { path: 'config.ts' });
+      const search = await TOOL_EXECUTORS.search_code(ctx, { pattern: 'key' });
+      for (const res of [read, search]) {
+        expect(res.content).toContain('config.ts');
+        expect(res.content).not.toContain(token);
+        expect(res.content).toContain('sk-ant-****');
+      }
+    });
+  });
+
   describe('search_code', () => {
     it('finds literal matches with file:line format', async () => {
       fs.mkdirSync(path.join(root, 'src'));

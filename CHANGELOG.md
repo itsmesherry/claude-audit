@@ -7,6 +7,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- The agentic audit no longer stops after a few turns while most of its budget
+  is left. If Claude submits before half its turns and tokens are used, and its
+  own coverage lists areas it did not check, it is asked once to keep going.
+
+### Security
+
+- The agent's tools no longer send credential files to the Anthropic API.
+  `read_file` refuses `.env` (but not `.env.example`), private keys, `.npmrc`,
+  `.netrc`, `credentials.json`, files under `.ssh/` or `.aws/` and similar,
+  including through a symlink, and `search_code` and `list_files` skip them.
+  Tokens and connection-string passwords in other files are masked before
+  Claude sees them.
+
 ## [0.5.0] - 2026-11-02
 
 ### Added

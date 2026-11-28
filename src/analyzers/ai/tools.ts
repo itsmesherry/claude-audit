@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import fg from 'fast-glob';
 import type { ProjectInfo, Finding } from '../../core/types';
+import { maskSnippet } from '../static/secrets';
 
 // ── Configuration ────────────────────────────────
 const MAX_RESULT_BYTES = 16 * 1024;      // 16 KB per tool result (keeps ctx lean)
@@ -36,8 +37,8 @@ export interface ToolContext {
   projectRoot: string;
   projectInfo: ProjectInfo;
   staticFindings: Finding[];
-  /** Called when finalize_audit fires; signals the loop to stop. */
-  onFinalize: (audit: FinalAuditPayload) => void;
+  /** Called when finalize_audit fires; signals the loop to stop. A returned string rejects the call with that message. */
+  onFinalize: (audit: FinalAuditPayload) => string | void;
 }
 
 export interface FinalAuditPayload {
@@ -85,6 +86,24 @@ export function safeResolve(projectRoot: string, userPath: string): string | nul
   return candidate;
 }
 
+// ── Secret files ─────────────────────────────────
+// Tool results go to the Anthropic API, so files that exist to hold credentials
+// are never read or searched. .env.example and friends hold placeholders and stay readable.
+// ponytail: name-based list, extend when a new credential file type turns up
+const SENSITIVE_NAME = /^(\.env(\.(?!example$|sample$|template$|dist$)[\w.-]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfstate))$/i;
+const SENSITIVE_DIR = /(^|[\\/])\.(ssh|aws|gnupg|docker)([\\/]|$)/i;
+
+/** True when the path, or the file a symlink at it leads to, is a credential file. */
+export function isSensitivePath(projectRoot: string, userPath: string): boolean {
+  const check = (p: string): boolean => SENSITIVE_NAME.test(path.basename(p)) || SENSITIVE_DIR.test(p);
+  if (check(path.relative(projectRoot, path.resolve(projectRoot, userPath)))) return true;
+  try {
+    return check(fs.realpathSync(path.resolve(projectRoot, userPath)));
+  } catch {
+    return false;
+  }
+}
+
 function isOutside(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
@@ -123,7 +142,7 @@ async function execListFiles(
       followSymbolicLinks: false,
       ignore: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**',
                '**/.next/**', '**/coverage/**', '**/__pycache__/**', '**/.venv/**'],
-    })).filter(rel => safeResolve(ctx.projectRoot, rel) !== null);
+    })).filter(rel => safeResolve(ctx.projectRoot, rel) !== null && !isSensitivePath(ctx.projectRoot, rel));
 
     const sliced = matches.slice(0, maxResults);
     const rows = sliced.map(rel => {
@@ -153,6 +172,9 @@ async function execReadFile(
   if (typeof rawPath !== 'string') return err('"path" is required (string).');
   const abs = safeResolve(ctx.projectRoot, rawPath);
   if (!abs) return err(`Path outside project root or invalid: ${rawPath}`);
+  if (isSensitivePath(ctx.projectRoot, rawPath)) {
+    return err(`${rawPath} is a credential file and is never sent to the model. Report its presence if it matters (e.g. committed to git), not its contents.`);
+  }
 
   try {
     const stat = fs.statSync(abs);
@@ -173,7 +195,7 @@ async function execReadFile(
     const slice = lines.slice(from, to);
 
     const numbered = slice
-      .map((line, i) => `${String(from + i + 1).padStart(5)}| ${line}`)
+      .map((line, i) => `${String(from + i + 1).padStart(5)}| ${maskSnippet(line)}`)
       .join('\n');
 
     const header = `File: ${rawPath} (${total} lines${startLine || endLine ? `, showing ${from + 1}-${to}` : ''})\n`;
@@ -225,7 +247,7 @@ async function execSearchCode(
       if (matches.length >= maxMatches) break;
       // A glob may contain "..", so results go through the sandbox too
       const abs = safeResolve(ctx.projectRoot, rel);
-      if (!abs) continue;
+      if (!abs || isSensitivePath(ctx.projectRoot, rel)) continue;
       let stat: fs.Stats;
       try { stat = fs.statSync(abs); } catch { continue; }
       if (!stat.isFile() || stat.size > MAX_FILE_READ_BYTES) continue;
@@ -241,7 +263,7 @@ async function execSearchCode(
           matches.push({
             file: rel,
             line: i + 1,
-            text: lines[i].trim().slice(0, 200),
+            text: maskSnippet(lines[i].trim().slice(0, 200)),
           });
         }
       }
@@ -277,7 +299,7 @@ async function execReadDependencyManifest(ctx: ToolContext): Promise<ToolExecuti
       return ok(summary);
     }
     const raw = fs.readFileSync(abs, 'utf-8');
-    return ok(`Manifest: ${info.dependencyFile}\n${raw}`);
+    return ok(`Manifest: ${info.dependencyFile}\n${maskSnippet(raw)}`);
   } catch (e) {
     return err(e instanceof Error ? e.message : String(e));
   }
@@ -335,8 +357,8 @@ function execFinalizeAudit(
 ): ToolExecutionResult {
   try {
     const payload = input as FinalAuditPayload;
-    ctx.onFinalize(payload);
-    return ok('Audit finalized. Thank you.');
+    const rejection = ctx.onFinalize(payload);
+    return rejection ? err(rejection) : ok('Audit finalized. Thank you.');
   } catch (e) {
     return err(`Failed to accept final audit: ${e instanceof Error ? e.message : String(e)}`);
   }
