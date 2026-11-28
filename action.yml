@@ -117,7 +117,9 @@ runs:
 
         # Exit codes: 0 = passed, 1 = critical findings, 2 = the audit itself failed
         STATUS=0
-        npx --yes claude-audit@latest "${ARGS[@]}" || STATUS=$?
+        # Run the release that matches this action's ref, so pinning the action pins the code
+        VERSION=$(node -p 'require(process.env.GITHUB_ACTION_PATH + "/package.json").version')
+        npx --yes "claude-audit@$VERSION" "${ARGS[@]}" || STATUS=$?
 
         export REPORT="$REPORT_DIR/audit-report.json"
         if [ "$STATUS" -gt 1 ] || [ ! -f "$REPORT" ]; then
