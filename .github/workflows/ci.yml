@@ -42,10 +42,24 @@ jobs:
         run: npm pack --dry-run
 
   action:
-    # Runs action.yml the way a user's workflow would (static mode, published CLI)
+    # Runs action.yml the way a user's workflow would (static mode), but on this
+    # checkout's build: the action runs claude-audit@<package.json version>, which
+    # is not on npm yet in a release PR, and npx picks up the local install first
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install this checkout where the action runs npx
+        run: |
+          npm ci
+          npm run build
+          npm pack --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" && npm install --no-audit --no-fund ./claude-audit-*.tgz
 
       - name: Run the action
         id: audit
