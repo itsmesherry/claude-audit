@@ -72,8 +72,8 @@ Your job is to investigate the codebase using the provided tools, then submit a 
 - **Weed out static false positives.** Static findings are regex matches. When you read the code behind one and it is not a real issue (a match in a comment, a test fixture, a placeholder), list its #number in \`dismissed_static\` with the reason. Only dismiss what you have read.
 - **Be specific, not generic.** "Add input validation" is weak. "Sanitize \`userInput\` at src/api/posts.ts:42 before passing to \`db.query\` — use parameterized queries" is strong.
 - **Calibrate severity honestly.** \`critical\` = likely exploit/data loss in prod. \`high\` = meaningful risk. \`medium\` = quality/maintainability. \`low\` = nit/minor. \`info\` = observation.
-- **Budget respect.** You have a bounded number of tool calls. Prioritise high-signal investigation over exhaustive exploration.
-- **Output discipline.** When you have enough evidence, finalize. Do not pad with speculative findings.
+- **Budget use.** You have a bounded number of turns and tokens; use them. Read many files per turn, and keep investigating until your not-checked list is short or you get a \`[budget]\` notice.
+- **Output discipline.** Do not pad with speculative findings.
 
 Return no prose outside of tool calls. Use tool calls to act; use \`finalize_audit\` to conclude.`;
 
@@ -179,6 +179,28 @@ export function hashToolCall(name: string, input: Record<string, unknown>): stri
   return crypto.createHash('sha1').update(name + '\0' + canonical).digest('hex').slice(0, 16);
 }
 
+// ── Early-finalize guard ─────────────────────────
+/**
+ * Claude tends to finalize after a few turns even when its own coverage lists
+ * unchecked areas and most of the budget is left. Refuse that once, before half
+ * of both budgets are spent; the second finalize is always accepted.
+ */
+export function earlyFinalizeRejection(
+  payload: FinalAuditPayload,
+  turn: number,
+  maxTurns: number,
+  tokensUsed: number,
+  maxBudgetTokens: number,
+): string | null {
+  const notChecked = payload.coverage?.not_checked ?? [];
+  if (notChecked.length === 0 || turn >= maxTurns / 2 || tokensUsed >= maxBudgetTokens / 2) return null;
+  return (
+    `Not finalized: you are on turn ${turn} of ${maxTurns} and have used ${tokensUsed} of ${maxBudgetTokens} tokens, ` +
+    `and your coverage lists ${notChecked.length} area(s) not checked: ${notChecked.slice(0, 5).join('; ')}. ` +
+    `Keep investigating them (read several files per turn), then call finalize_audit again with the complete audit.`
+  );
+}
+
 // ── Main loop ────────────────────────────────────
 export async function runAgentLoop(
   ctx: ToolContext,
@@ -191,7 +213,14 @@ export async function runAgentLoop(
   const trace: ToolCallRecord[] = [];
 
   let finalPayload: FinalAuditPayload | null = null;
-  ctx.onFinalize = (p) => { finalPayload = p; };
+  let pushedBack = false;
+  let turn = 0;
+  ctx.onFinalize = (p) => {
+    const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
+    const rejection = pushedBack ? null : earlyFinalizeRejection(p, turn, opts.maxTurns, totalTokens, opts.maxBudgetTokens);
+    if (rejection) { pushedBack = true; return rejection; }
+    finalPayload = p;
+  };
 
   // Budget tracking
   let inputTokens = 0;
@@ -208,7 +237,6 @@ export async function runAgentLoop(
     { role: 'user', content: initialUserPrompt },
   ];
 
-  let turn = 0;
   try {
     while (turn < opts.maxTurns) {
       turn++;
