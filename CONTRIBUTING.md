@@ -23,7 +23,7 @@ Node 18 or newer. No API key is needed for the tests: the Anthropic SDK is mocke
 4. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) if users will notice the change.
 5. Run `npm run typecheck && npm test` before pushing. CI runs the same on Node 18 to 24.
 
-Known gaps and ideas are listed in [TODO.md](TODO.md).
+Known gaps and ideas are tracked as [GitHub issues](https://github.com/itsmesherry/claude-audit/issues). Issues labelled [good first issue](https://github.com/itsmesherry/claude-audit/issues?q=is%3Aopen+label%3A%22good+first+issue%22) are small and self-contained; comment on one before you start so work isn't duplicated.
 
 If you change the terminal output, re-record the demo: `npm run build && vhs media/demo.tape`
 (needs [vhs](https://github.com/charmbracelet/vhs)), and update the sample output in the README.
