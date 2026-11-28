@@ -12,6 +12,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - SARIF rules now use the highest `security-severity` among all findings sharing
   a rule instead of taking the first finding's severity, and each SARIF result
   records its own `severity` in `result.properties`.
+- `--max-files`, `--max-file-size`, `--max-turns`, and `--max-budget` now reject
+  zero, negative, and non-integer values with exit code 2 instead of silently
+  falling back to defaults or negative slices.
 
 ### Security
 
