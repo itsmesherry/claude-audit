@@ -106,7 +106,9 @@ runs:
           esac
         fi
 
-        ARGS=("$INPUT_PATH" --quiet --output "$INPUT_OUTPUT" --output-dir "$REPORT_DIR"
+        # Absolute, because npx runs from another folder (below)
+        PROJECT=$(cd "$INPUT_PATH" && pwd)
+        ARGS=("$PROJECT" --quiet --output "$INPUT_OUTPUT" --output-dir "$REPORT_DIR"
           --model "$INPUT_MODEL" --max-files "$INPUT_MAX_FILES" --max-file-size "$INPUT_MAX_FILE_SIZE")
         if [ -n "$INPUT_CATEGORIES" ]; then
           ARGS+=(--categories "$INPUT_CATEGORIES")
@@ -117,9 +119,11 @@ runs:
 
         # Exit codes: 0 = passed, 1 = critical findings, 2 = the audit itself failed
         STATUS=0
-        # Run the release that matches this action's ref, so pinning the action pins the code
+        # Run the release that matches this action's ref, so pinning the action pins the code.
+        # npx runs outside the workspace: in a checkout of claude-audit itself, npx would
+        # resolve claude-audit@<same version> to the local package instead of the registry.
         VERSION=$(node -p 'require(process.env.GITHUB_ACTION_PATH + "/package.json").version')
-        npx --yes "claude-audit@$VERSION" "${ARGS[@]}" || STATUS=$?
+        (cd "$RUNNER_TEMP" && npx --yes "claude-audit@$VERSION" "${ARGS[@]}") || STATUS=$?
 
         export REPORT="$REPORT_DIR/audit-report.json"
         if [ "$STATUS" -gt 1 ] || [ ! -f "$REPORT" ]; then
