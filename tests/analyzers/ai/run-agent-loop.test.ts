@@ -286,6 +286,28 @@ describe('runAgentLoop', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('keeps a finalize_audit that arrives on the turn that goes over budget', async () => {
+    const { ctx, tmpDir } = makeCtx();
+    scriptResponse(buildMessage({
+      toolUses: [{ name: 'finalize_audit', input: validFinalPayload() as any }],
+      usage: { input_tokens: 600, output_tokens: 500 },
+    }));
+
+    const result = await runAgentLoop(
+      ctx,
+      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 10, maxBudgetTokens: 1_000 },
+      {},
+      'Audit this project.',
+    );
+
+    expect(result.finalized).toBe(true);
+    expect(result.trace.summary.stopReason).toBe('completed');
+    expect(result.trace.summary.stopDetail).toMatch(/over the token budget/);
+    expect(result.categories[0].category).toBe('security');
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
   it('trips the repetition circuit breaker when Claude spams the same call', async () => {
     const { ctx, tmpDir } = makeCtx();
 

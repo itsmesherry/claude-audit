@@ -296,6 +296,14 @@ export async function runAgentLoop(
         stopDetail = `Token budget exceeded: ${totalTokens} > ${opts.maxBudgetTokens}`;
         // Append assistant's last response so trace is coherent
         messages.push({ role: 'assistant', content: finalMessage.content });
+        // The tokens for a finished audit are already spent: keep it rather than fall back to static
+        const finalize = finalMessage.content.find(
+          (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use' && b.name === 'finalize_audit',
+        );
+        if (finalize && !ctx.onFinalize((finalize.input ?? {}) as FinalAuditPayload)) {
+          stopReason = 'completed';
+          stopDetail = `Finalized on the turn that went over the token budget (${totalTokens} > ${opts.maxBudgetTokens}).`;
+        }
         break;
       }
 
