@@ -121,6 +121,20 @@ describe('TOOL_EXECUTORS', () => {
       expect(res.content).not.toContain('node_modules');
       expect(res.content).toContain('app.ts');
     });
+
+    it('clamps invalid max_results to a finite positive limit', async () => {
+      for (const name of ['a.ts', 'b.ts', 'c.ts']) {
+        fs.writeFileSync(path.join(root, name), '1');
+      }
+      const ctx = makeCtx(root);
+      const negative = await TOOL_EXECUTORS.list_files(ctx, { max_results: -1 });
+      const notFinite = await TOOL_EXECUTORS.list_files(ctx, { max_results: Number.NaN });
+
+      expect(negative.content).toContain('(showing 1)');
+      expect(notFinite.content).toContain('a.ts');
+      expect(notFinite.content).toContain('b.ts');
+      expect(notFinite.content).toContain('c.ts');
+    });
   });
 
   describe('read_file', () => {
@@ -281,6 +295,49 @@ describe('TOOL_EXECUTORS', () => {
       const ctx = makeCtx(root);
       const res = await TOOL_EXECUTORS.search_code(ctx, { pattern: '[unclosed', regex: true });
       expect(res.isError).toBe(true);
+    });
+
+    it('stops a catastrophic regex within one second', async () => {
+      fs.writeFileSync(path.join(root, 'long.txt'), 'a'.repeat(100 * 1024) + '!');
+      const startedAt = Date.now();
+      const res = await TOOL_EXECUTORS.search_code(makeCtx(root), {
+        pattern: '(a+)+$',
+        regex: true,
+      });
+
+      expect(Date.now() - startedAt).toBeLessThan(1000);
+      expect(res.isError).toBe(true);
+      expect(res.content).toMatch(/timed out/i);
+
+      fs.writeFileSync(path.join(root, 'safe.txt'), 'safe');
+      const recovered = await TOOL_EXECUTORS.search_code(makeCtx(root), {
+        pattern: 'safe',
+        regex: true,
+      });
+      expect(recovered.isError).toBe(false);
+      expect(recovered.content).toContain('safe.txt:1');
+    }, 3000);
+
+    it('rejects regex patterns above the character limit', async () => {
+      const res = await TOOL_EXECUTORS.search_code(makeCtx(root), {
+        pattern: 'a'.repeat(1001),
+        regex: true,
+      });
+
+      expect(res.isError).toBe(true);
+      expect(res.content).toMatch(/character limit/i);
+    });
+
+    it('clamps invalid max_matches to a finite positive limit', async () => {
+      fs.writeFileSync(path.join(root, 'a.txt'), 'MATCH');
+      fs.writeFileSync(path.join(root, 'b.txt'), 'MATCH');
+      const ctx = makeCtx(root);
+      const negative = await TOOL_EXECUTORS.search_code(ctx, { pattern: 'MATCH', max_matches: -1 });
+      const notFinite = await TOOL_EXECUTORS.search_code(ctx, { pattern: 'MATCH', max_matches: Number.NaN });
+
+      expect(negative.content).toMatch(/Found 1\+ match/);
+      expect(notFinite.content).toContain('a.txt:1');
+      expect(notFinite.content).toContain('b.txt:1');
     });
   });
 
