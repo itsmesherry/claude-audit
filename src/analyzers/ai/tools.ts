@@ -28,6 +28,7 @@ const MAX_SEARCH_MATCHES = 100;          // prevent noisy result blobs
 const MAX_LIST_FILES = 500;              // list_files output cap
 const MAX_SEARCH_REGEX_CHARS = 1000;
 const REGEX_SEARCH_TIMEOUT_MS = 500;
+const SEARCH_DEADLINE_MS = 5000;          // whole search_code call; checked between files
 const REGEX_SEARCH_WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads');
 const regex = new RegExp(workerData.pattern, workerData.flags);
@@ -321,9 +322,12 @@ async function execSearchCode(
     });
 
     const matches: { file: string; line: number; text: string }[] = [];
+    const deadline = Date.now() + SEARCH_DEADLINE_MS;
+    let cutShort = false;
 
     for (const rel of files) {
       if (matches.length >= maxMatches) break;
+      if (Date.now() > deadline) { cutShort = true; break; }
       // A glob may contain "..", so results go through the sandbox too
       const abs = safeResolve(ctx.projectRoot, rel);
       if (!abs || isSensitivePath(ctx.projectRoot, rel)) continue;
@@ -348,13 +352,17 @@ async function execSearchCode(
       }
     }
 
+    const note = cutShort
+      ? `\n(Search stopped after ${SEARCH_DEADLINE_MS / 1000} s; not every file was searched. Narrow file_pattern or simplify the pattern.)`
+      : '';
+
     if (matches.length === 0) {
-      return ok(`No matches for ${JSON.stringify(rawPattern)}${filePattern ? ` in ${filePattern}` : ''}.`);
+      return ok(`No matches for ${JSON.stringify(rawPattern)}${filePattern ? ` in ${filePattern}` : ''}.${note}`);
     }
 
     const header = `Found ${matches.length}${matches.length >= maxMatches ? '+' : ''} match(es) for ${JSON.stringify(rawPattern)}:\n`;
     const rows = matches.map(m => `${m.file}:${m.line}: ${m.text}`).join('\n');
-    return ok(header + rows);
+    return ok(header + rows + note);
   } catch (e) {
     return err(e instanceof Error ? e.message : String(e));
   } finally {

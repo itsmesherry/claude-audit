@@ -318,6 +318,21 @@ describe('TOOL_EXECUTORS', () => {
       expect(recovered.content).toContain('safe.txt:1');
     }, 3000);
 
+    it('stops the whole search at the overall deadline and says so', async () => {
+      fs.writeFileSync(path.join(root, 'a.txt'), 'MATCH');
+      fs.writeFileSync(path.join(root, 'b.txt'), 'MATCH');
+      // First call sets the deadline; every later call is past it, so only one file is searched.
+      let calls = 0;
+      const now = jest.spyOn(Date, 'now').mockImplementation(() => (calls++ === 0 ? 0 : 60_000));
+      try {
+        const res = await TOOL_EXECUTORS.search_code(makeCtx(root), { pattern: 'MATCH' });
+        expect(res.isError).toBe(false);
+        expect(res.content).toMatch(/Search stopped after 5 s/);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
     it('rejects regex patterns above the character limit', async () => {
       const res = await TOOL_EXECUTORS.search_code(makeCtx(root), {
         pattern: 'a'.repeat(1001),
