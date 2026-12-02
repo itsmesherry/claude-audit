@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- SARIF rules now use the highest `security-severity` among all findings sharing
+  a rule instead of taking the first finding's severity, and each SARIF result
+  records its own `severity` in `result.properties`.
+
 ## [0.6.0] - 2026-11-29
 
 ### Changed
