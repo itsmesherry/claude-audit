@@ -17,6 +17,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import fs from 'fs';
 import path from 'path';
 import fg from 'fast-glob';
+import { Worker } from 'node:worker_threads';
 import type { ProjectInfo, Finding } from '../../core/types';
 import { maskSnippet } from '../static/secrets';
 
@@ -25,6 +26,23 @@ const MAX_RESULT_BYTES = 16 * 1024;      // 16 KB per tool result (keeps ctx lea
 const MAX_FILE_READ_BYTES = 200 * 1024;  // 200 KB per read_file invocation
 const MAX_SEARCH_MATCHES = 100;          // prevent noisy result blobs
 const MAX_LIST_FILES = 500;              // list_files output cap
+const MAX_SEARCH_REGEX_CHARS = 1000;
+const REGEX_SEARCH_TIMEOUT_MS = 500;
+const REGEX_SEARCH_WORKER_SOURCE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const regex = new RegExp(workerData.pattern, workerData.flags);
+parentPort.on('message', ({ lines, maxMatches }) => {
+  const indexes = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    regex.lastIndex = 0;
+    if (regex.test(lines[i])) {
+      indexes.push(i);
+      if (indexes.length >= maxMatches) break;
+    }
+  }
+  parentPort.postMessage(indexes);
+});
+`;
 
 // ── Shared types ─────────────────────────────────
 export interface ToolExecutionResult {
@@ -123,15 +141,66 @@ function err(message: string): ToolExecutionResult {
   return { isError: true, content: `Error: ${message}`, bytes: Buffer.byteLength(message, 'utf-8') };
 }
 
+function boundedLimit(value: unknown, fallback: number, maximum: number): number {
+  const limit = typeof value === 'number' && Number.isFinite(value)
+    ? Math.floor(value)
+    : fallback;
+  return Math.max(1, Math.min(limit, maximum));
+}
+
+function literalMatchesInLines(lines: string[], regex: RegExp, maxMatches: number): number[] {
+  const indexes: number[] = [];
+  for (let index = 0; index < lines.length && indexes.length < maxMatches; index += 1) {
+    regex.lastIndex = 0;
+    if (regex.test(lines[index])) indexes.push(index);
+  }
+  return indexes;
+}
+
+function regexMatchesInWorker(worker: Worker, lines: string[], maxMatches: number): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timeout);
+      worker.off('message', onMessage);
+      worker.off('error', onError);
+      worker.off('exit', onExit);
+    };
+    const onMessage = (indexes: number[]) => {
+      cleanup();
+      resolve(indexes);
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const onExit = (code: number) => {
+      cleanup();
+      reject(new Error(`Regex worker exited unexpectedly (${code}).`));
+    };
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error(`Regex search timed out after ${REGEX_SEARCH_TIMEOUT_MS} ms.`));
+    }, REGEX_SEARCH_TIMEOUT_MS);
+
+    worker.once('message', onMessage);
+    worker.once('error', onError);
+    worker.once('exit', onExit);
+    try {
+      worker.postMessage({ lines, maxMatches });
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 // ── Tool: list_files ─────────────────────────────
 async function execListFiles(
   ctx: ToolContext,
   input: Record<string, unknown>,
 ): Promise<ToolExecutionResult> {
   const pattern = typeof input['pattern'] === 'string' ? input['pattern'] : '**/*';
-  const maxResults = typeof input['max_results'] === 'number'
-    ? Math.min(input['max_results'], MAX_LIST_FILES)
-    : 100;
+  const maxResults = boundedLimit(input['max_results'], 100, MAX_LIST_FILES);
 
   try {
     // A glob may contain "..", so results go through the sandbox too
@@ -214,23 +283,33 @@ async function execSearchCode(
   const caseSensitive = Boolean(input['case_sensitive']);
   const isRegex = Boolean(input['regex']);
   const filePattern = typeof input['file_pattern'] === 'string' ? input['file_pattern'] : undefined;
-  const maxMatches = typeof input['max_matches'] === 'number'
-    ? Math.min(input['max_matches'], MAX_SEARCH_MATCHES)
-    : 50;
+  const maxMatches = boundedLimit(input['max_matches'], 50, MAX_SEARCH_MATCHES);
 
   if (typeof rawPattern !== 'string' || rawPattern.length === 0) {
     return err('"pattern" is required (non-empty string).');
   }
+  if (isRegex && rawPattern.length > MAX_SEARCH_REGEX_CHARS) {
+    return err(`Regex pattern exceeds the ${MAX_SEARCH_REGEX_CHARS} character limit.`);
+  }
 
   let regex: RegExp;
+  const flags = caseSensitive ? 'g' : 'gi';
   try {
     const source = isRegex ? rawPattern : rawPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    regex = new RegExp(source, caseSensitive ? 'g' : 'gi');
+    regex = new RegExp(source, flags);
   } catch (e) {
     return err(`Invalid regex: ${e instanceof Error ? e.message : String(e)}`);
   }
 
+  let regexWorker: Worker | undefined;
   try {
+    if (isRegex) {
+      regexWorker = new Worker(REGEX_SEARCH_WORKER_SOURCE, {
+        eval: true,
+        workerData: { pattern: regex.source, flags },
+      });
+    }
+
     const files = await fg(filePattern ?? '**/*', {
       cwd: ctx.projectRoot,
       onlyFiles: true,
@@ -256,16 +335,16 @@ async function execSearchCode(
       try { content = fs.readFileSync(abs, 'utf-8'); } catch { continue; }
 
       const lines = content.split('\n');
-      for (let i = 0; i < lines.length; i++) {
+      const matchingIndexes = regexWorker
+        ? await regexMatchesInWorker(regexWorker, lines, maxMatches - matches.length)
+        : literalMatchesInLines(lines, regex, maxMatches - matches.length);
+      for (const i of matchingIndexes) {
         if (matches.length >= maxMatches) break;
-        regex.lastIndex = 0;
-        if (regex.test(lines[i])) {
-          matches.push({
-            file: rel,
-            line: i + 1,
-            text: maskSnippet(lines[i].trim().slice(0, 200)),
-          });
-        }
+        matches.push({
+          file: rel,
+          line: i + 1,
+          text: maskSnippet(lines[i].trim().slice(0, 200)),
+        });
       }
     }
 
@@ -278,6 +357,8 @@ async function execSearchCode(
     return ok(header + rows);
   } catch (e) {
     return err(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (regexWorker) await regexWorker.terminate();
   }
 }
 
@@ -434,7 +515,7 @@ export function buildToolDefinitions(
         type: 'object',
         properties: {
           pattern:     { type: 'string', description: 'Fast-glob pattern, e.g. "**/*.ts", "src/auth/**"' },
-          max_results: { type: 'integer', description: `Max paths to return (default 100, hard cap ${MAX_LIST_FILES})` },
+          max_results: { type: 'integer', description: `Max paths to return (default 100, minimum 1, hard cap ${MAX_LIST_FILES})` },
         },
       },
     },
@@ -464,11 +545,11 @@ export function buildToolDefinitions(
       input_schema: {
         type: 'object',
         properties: {
-          pattern:        { type: 'string', description: 'String or regex to search for' },
+          pattern:        { type: 'string', description: `String or regex to search for (regex max ${MAX_SEARCH_REGEX_CHARS} characters)` },
           regex:          { type: 'boolean', description: 'Treat pattern as regex (default false = literal)' },
           case_sensitive: { type: 'boolean', description: 'Default false' },
           file_pattern:   { type: 'string', description: 'Limit search to files matching this glob' },
-          max_matches:    { type: 'integer', description: `Default 50, hard cap ${MAX_SEARCH_MATCHES}` },
+          max_matches:    { type: 'integer', description: `Default 50, minimum 1, hard cap ${MAX_SEARCH_MATCHES}` },
         },
         required: ['pattern'],
       },
