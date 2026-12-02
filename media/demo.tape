@@ -1,6 +1,9 @@
 # Generates media/demo.gif from a real run against examples/shop-api.
-# Install: brew install vhs
+# Install: brew install vhs gifsicle
 # Run:     npm run build && vhs media/demo.tape   (from the project root)
+# Then:    gifsicle --batch --change-color '#0d1016' '#0d1117' media/demo.gif
+#          (VHS's GIF palette rounds the background to #0d1016; this puts back
+#          GitHub's exact dark page colour so no box edge shows.)
 
 Output media/demo.gif
 
