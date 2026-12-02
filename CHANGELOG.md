@@ -13,6 +13,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   a rule instead of taking the first finding's severity, and each SARIF result
   records its own `severity` in `result.properties`.
 
+### Security
+
+- The agent's `search_code` tool now runs model-supplied regexes in a worker
+  with a 500 ms per-file timeout and a 1,000-character pattern cap, so a
+  catastrophic pattern can no longer freeze the CLI. A whole search also stops
+  after 5 s and returns what it found so far.
+
 ## [0.6.0] - 2026-11-29
 
 ### Changed
