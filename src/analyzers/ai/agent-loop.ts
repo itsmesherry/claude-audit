@@ -18,6 +18,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import crypto from 'crypto';
+import path from 'path';
 import type {
   AgentTrace,
   AgentTraceSummary,
@@ -33,6 +34,7 @@ import type {
 import { scoreToGrade } from '../../core/types';
 import {
   TOOL_EXECUTORS,
+  filesByDir,
   buildToolDefinitions,
   type ToolContext,
   type ToolName,
@@ -72,7 +74,7 @@ Your job is to investigate the codebase using the provided tools, then submit a 
 - **Weed out static false positives.** Static findings are regex matches. When you read the code behind one and it is not a real issue (a match in a comment, a test fixture, a placeholder), list its #number in \`dismissed_static\` with the reason. Only dismiss what you have read.
 - **Be specific, not generic.** "Add input validation" is weak. "Sanitize \`userInput\` at src/api/posts.ts:42 before passing to \`db.query\` — use parameterized queries" is strong.
 - **Calibrate severity honestly.** \`critical\` = likely exploit/data loss in prod. \`high\` = meaningful risk. \`medium\` = quality/maintainability. \`low\` = nit/minor. \`info\` = observation.
-- **Budget use.** You have a bounded number of turns and tokens; use them. Read many files per turn, and keep investigating until your not-checked list is short or you get a \`[budget]\` notice.
+- **Budget use.** You have a bounded number of turns and tokens; use them. Read 8–10 files per turn (several \`read_file\` calls in one response), and keep investigating until your not-checked list is short or you get a \`[budget]\` notice.
 - **Output discipline.** Do not pad with speculative findings.
 
 Return no prose outside of tool calls. Use tool calls to act; use \`finalize_audit\` to conclude.`;
@@ -191,14 +193,27 @@ export function earlyFinalizeRejection(
   maxTurns: number,
   tokensUsed: number,
   maxBudgetTokens: number,
+  progress = '',
 ): string | null {
   const notChecked = payload.coverage?.not_checked ?? [];
   if (notChecked.length === 0 || turn >= maxTurns / 2 || tokensUsed >= maxBudgetTokens / 2) return null;
   return (
     `Not finalized: you are on turn ${turn} of ${maxTurns} and have used ${tokensUsed} of ${maxBudgetTokens} tokens, ` +
     `and your coverage lists ${notChecked.length} area(s) not checked: ${notChecked.slice(0, 5).join('; ')}. ` +
+    progress +
     `Keep investigating them (read several files per turn), then call finalize_audit again with the complete audit.`
   );
+}
+
+/** "You have read 12 of 360 scanned files. Most unread: a (40), b (30). " — empty without a file list. */
+export function readProgress(trace: ToolCallRecord[], files: string[] | undefined): string {
+  if (!files?.length) return '';
+  const read = new Set(
+    trace.filter(r => r.name === 'read_file' && !r.isError).map(r => path.normalize(String(r.input['path']))),
+  );
+  const unread = files.filter(f => !read.has(path.normalize(f)));
+  if (unread.length === 0) return '';
+  return `You have read ${files.length - unread.length} of ${files.length} scanned files. Most unread: ${filesByDir(unread, 5)}. `;
 }
 
 // ── Main loop ────────────────────────────────────
@@ -213,12 +228,15 @@ export async function runAgentLoop(
   const trace: ToolCallRecord[] = [];
 
   let finalPayload: FinalAuditPayload | null = null;
-  let pushedBack = false;
+  // ponytail: two push-backs, each only while under half of both budgets; raise it if runs still stop early
+  const MAX_PUSH_BACKS = 2;
+  let pushBacks = 0;
   let turn = 0;
   ctx.onFinalize = (p) => {
     const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
-    const rejection = pushedBack ? null : earlyFinalizeRejection(p, turn, opts.maxTurns, totalTokens, opts.maxBudgetTokens);
-    if (rejection) { pushedBack = true; return rejection; }
+    const rejection = pushBacks >= MAX_PUSH_BACKS ? null
+      : earlyFinalizeRejection(p, turn, opts.maxTurns, totalTokens, opts.maxBudgetTokens, readProgress(trace, ctx.files));
+    if (rejection) { pushBacks++; return rejection; }
     finalPayload = p;
   };
 
@@ -351,9 +369,10 @@ export async function runAgentLoop(
         const name = block.name as ToolName;
         const input = (block.input ?? {}) as Record<string, unknown>;
 
-        // Repetition detection — check BEFORE executing
+        // Repetition detection — check BEFORE executing. A resubmitted finalize_audit is the
+        // expected answer to a push-back, so it never trips the breaker (that would lose the audit).
         const h = hashToolCall(name, input);
-        if (detectRepetition(recentHashes, h)) {
+        if (name !== 'finalize_audit' && detectRepetition(recentHashes, h)) {
           trippedRepetition = true;
           const msg = `Circuit breaker: same tool call repeated ${REPETITION_THRESHOLD} times in the last ${REPETITION_WINDOW} calls. Aborting to prevent wasted budget. Call finalize_audit with what you have.`;
           toolResults.push({

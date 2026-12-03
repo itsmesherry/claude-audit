@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
+  filesByDir,
   safeResolve,
   TOOL_EXECUTORS,
   buildToolDefinitions,
@@ -415,5 +416,13 @@ describe('buildToolDefinitions', () => {
       expect(d.input_schema).toBeDefined();
       expect(d.input_schema.type).toBe('object');
     }
+  });
+
+  describe('filesByDir', () => {
+    it('lists the fullest directories first and counts the rest', () => {
+      const paths = ['a.ts', 'routes/x.js', 'routes/y.js', 'routes/z.js', 'lib/q.js', 'lib/r.js', 'db/s.js'];
+      expect(filesByDir(paths, 2)).toBe('routes (3), lib (2), and 2 more directories');
+      expect(filesByDir(['a.ts'])).toBe('(root) (1)');
+    });
   });
 });
