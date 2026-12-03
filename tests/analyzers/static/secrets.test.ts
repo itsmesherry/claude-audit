@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { analyzeSecrets, analyzeEnvFiles } from '../../../src/analyzers/static/secrets';
+import { analyzeSecrets, analyzeEnvFiles, sqlBuiltFromInput } from '../../../src/analyzers/static/secrets';
 import type { ScannedFile } from '../../../src/core/types';
 
 function makeFile(relativePath: string, content: string): ScannedFile {
@@ -371,6 +371,62 @@ describe('analyzeSecrets', () => {
       fs.writeFileSync(path.join(root, '.env.example'), `API_KEY=${value}\n`);
       fs.writeFileSync(path.join(root, '.npmrc'), 'AUTH_TOKEN=${NPM_TOKEN}\nPASSWORD=changeme123\n');
       expect(await analyzeEnvFiles(root)).toEqual([]);
+    });
+  });
+
+  describe('code rules ignore comments and strings (#15)', () => {
+    const rule = (path: string, content: string, title: string) =>
+      analyzeSecrets([makeFile(path, content)]).filter(f => f.title === title);
+
+    it('does not report eval( in a // comment, a /* */ block or a string', () => {
+      const content = [
+        '// never call eval(input) here',
+        '/* old code:',
+        '   eval(req.body.code)',
+        '*/',
+        'const prompt = "Do not use eval(x) in answers";',
+        'const tpl = `run eval(${x}) later`;',
+      ].join('\n');
+      expect(rule('src/a.ts', content, 'eval() Usage')).toEqual([]);
+    });
+
+    it('still reports real eval( calls, on the right line', () => {
+      const content = 'const s = "a"; // note\nconst r = eval(req.body.expression);';
+      const hits = rule('src/a.ts', content, 'eval() Usage');
+      expect(hits.map(f => f.line)).toEqual([2]);
+    });
+
+    it('treats # as a comment only in hash-comment languages', () => {
+      expect(rule('app.py', '# eval(user_input) is unsafe', 'eval() Usage')).toEqual([]);
+      expect(rule('app.ts', 'class A { #x = eval(y) }', 'eval() Usage')).toHaveLength(1);
+    });
+  });
+
+  describe('SQL built from input (#14)', () => {
+    it.each([
+      ['+ concatenation', 'const sql = "SELECT * FROM users WHERE name = \'" + req.query.name + "\'";'],
+      ['template literal', 'db.all(`SELECT * FROM users WHERE id = ${req.params.id}`)'],
+      ['value before the string', 'db.run(prefix + " WHERE id = 1")'],
+      ['Python f-string', 'cursor.execute(f"SELECT * FROM users WHERE id = {user_id}")'],
+      ['Python % formatting', 'cursor.execute("DELETE FROM t WHERE id = %s" % user_id)'],
+      ['Python .format()', 'cursor.execute("SELECT * FROM t WHERE id = {}".format(uid))'],
+      ['method call value', 'q("SELECT * FROM t WHERE id = " + getId(req))'],
+    ])('flags %s', (_label, line) => {
+      expect(sqlBuiltFromInput(line)).toBe(true);
+      expect(analyzeSecrets([makeFile('src/db.ts', line)]).some(f => f.cwe === 'CWE-89')).toBe(true);
+    });
+
+    it.each([
+      ['parameterised', 'db.query("SELECT * FROM users WHERE id = ?", [id])'],
+      ['$1 placeholder', 'pool.query("SELECT * FROM users WHERE id = $1", [id])'],
+      ['escaped identifier', 'db.all("SELECT * FROM t ORDER BY " + escapeIdentifier(col))'],
+      ['library escape', 'conn.query("SELECT * FROM t WHERE n = " + mysql.escape(name))'],
+      ['numeric cast in template', 'db.all(`SELECT * FROM t LIMIT ${Number(req.query.n)}`)'],
+      ['template with no values', 'db.all(`SELECT * FROM t WHERE active = 1`)'],
+      ['SQL in a comment', '// SELECT * FROM t WHERE id = " + id'],
+      ['SQL word used as code', "hash.update(name + '\\0' + canonical)"],
+    ])('leaves %s alone', (_label, line) => {
+      expect(analyzeSecrets([makeFile('src/db.ts', line)]).some(f => f.cwe === 'CWE-89')).toBe(false);
     });
   });
 });
