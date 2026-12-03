@@ -176,7 +176,7 @@ export function detectRepetition(recent: string[], nextHash: string): boolean {
 export function hashToolCall(name: string, input: Record<string, unknown>): string {
   // Canonicalize object key order for stable hashes
   const canonical = JSON.stringify(input, Object.keys(input).sort());
-  return crypto.createHash('sha1').update(name + '\0' + canonical).digest('hex').slice(0, 16);
+  return crypto.createHash('sha256').update(name + '\0' + canonical).digest('hex').slice(0, 16);
 }
 
 // ── Early-finalize guard ─────────────────────────

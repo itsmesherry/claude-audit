@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Static rules for common Node/Express vulnerabilities: shell commands built
+  from a variable in `exec`/`execSync` (CWE-78), redirects to a request value
+  (CWE-601), MD5/SHA-1 hashes (CWE-328), `createCipher` and DES/RC4/ECB ciphers
+  (CWE-327), XML parsing with external entities on (CWE-611), and cookies set
+  without `secure` (CWE-614).
+
 ## [0.6.2] - 2026-12-03
 
 ### Fixed

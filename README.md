@@ -45,7 +45,7 @@ There are three modes.
 
 The static rules cover:
 
-- **Security:** hardcoded API keys, passwords, JWT secrets, AWS, GitHub, Anthropic and OpenAI keys, private key blocks, database URLs with credentials, `eval()`, SQL built by string concatenation, `dangerouslySetInnerHTML`, disabled TLS verification, `shell=True`, `Math.random()` used for security.
+- **Security:** hardcoded API keys, passwords, JWT secrets, AWS, GitHub, Anthropic and OpenAI keys, private key blocks, database URLs with credentials, `eval()`, SQL built by string concatenation, `dangerouslySetInnerHTML`, disabled TLS verification, `shell=True`, `Math.random()` used for security, credentials in committed `.env` files, and in Node: shell commands built from variables, open redirects, MD5/SHA-1 hashes, weak or deprecated ciphers, XML parsing with external entities on, and cookies without `secure`.
 - **Dependencies:** a small built-in list of known-vulnerable and deprecated packages (lodash, axios, minimist, moment, request and a few more), and very large dependency counts.
 - **Quality, testing, documentation:** very long files, deep nesting, debug output left in shipped code, duplicate imports, missing tests, large undocumented files.
 

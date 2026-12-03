@@ -20,8 +20,10 @@ interface SecretPattern {
   secret?: boolean;
   /** Match against code only: comments and string contents are blanked first. */
   code?: boolean;
-  /** Extra check on the raw line once the regex has matched. */
-  confirm?: (line: string) => boolean;
+  /** Match with comments blanked but strings kept, for rules that read string arguments. */
+  noComments?: boolean;
+  /** Extra check once the regex has matched: the line, and it plus the next few lines. */
+  confirm?: (line: string, window: string) => boolean;
 }
 
 const SECRET_PATTERNS: SecretPattern[] = [
@@ -158,6 +160,65 @@ const SECRET_PATTERNS: SecretPattern[] = [
     severity: 'high',
     fix: 'Use shell=False and pass arguments as a list to prevent command injection.',
   },
+  // ── Node / Express ──
+  {
+    id: 'SEC-017',
+    name: 'Shell Command Built From a Variable',
+    cwe: 'CWE-78',
+    noComments: true,
+    // exec/execSync from child_process, not RegExp.prototype.exec
+    regex: /(?:\b(?:child_process|childProcess|cp)\.|require\(\s*["']child_process["']\s*\)\.|(?<![\w$.]))(?:exec|execSync)\s*\(/,
+    confirm: line => !/(?:exec|execSync)\s*\(\s*(?:(["'])[^"']*\1|`[^`$]*`)\s*[,)]/.test(line),
+    severity: 'high',
+    fix: 'Use execFile()/spawn() with an argument array, and never pass user input through a shell.',
+  },
+  {
+    id: 'SEC-018',
+    name: 'Open Redirect',
+    cwe: 'CWE-601',
+    code: true,
+    regex: /\bres\.(?:redirect|location)\s*\(\s*(?:\d+\s*,\s*)?req\.(?:query|body|params|headers|cookies)\b/,
+    severity: 'medium',
+    fix: 'Redirect only to relative paths or to an allow-list of hosts; never to a URL taken from the request.',
+  },
+  {
+    id: 'SEC-019',
+    name: 'Weak Hash Algorithm (MD5/SHA-1)',
+    cwe: 'CWE-328',
+    noComments: true,
+    regex: /createHash\s*\(\s*["'`](?:md4|md5|sha1|sha-1)["'`]/i,
+    severity: 'medium',
+    fix: "Use createHash('sha256') or stronger. For passwords use bcrypt, scrypt or argon2.",
+  },
+  {
+    id: 'SEC-020',
+    name: 'Weak or Deprecated Cipher',
+    cwe: 'CWE-327',
+    noComments: true,
+    regex: /\bcreateCipher\s*\(|\bcreate(?:Cipher|Decipher)iv\s*\(\s*["'`][^"'`]*(?:des|rc2|rc4|blowfish|bf-|-ecb)/i,
+    severity: 'high',
+    fix: "Use createCipheriv('aes-256-gcm', key, iv) with a random IV per message.",
+  },
+  {
+    id: 'SEC-021',
+    name: 'XML External Entities Enabled (XXE)',
+    cwe: 'CWE-611',
+    code: true,
+    regex: /\b(?:noent|resolveExternals|resolve_entities)\s*:\s*true\b/,
+    severity: 'high',
+    fix: 'Keep entity expansion off (noent: false) when parsing untrusted XML.',
+  },
+  {
+    id: 'SEC-022',
+    name: 'Cookie Set Without the Secure Flag',
+    cwe: 'CWE-614',
+    code: true,
+    regex: /\bres\.cookie\s*\(/,
+    // The options object often spans lines; read up to the call's closing ")"
+    confirm: (_line, window) => !/\bsecure\s*:\s*(?!false\b)/.test(window.split(/\)\s*;/)[0]),
+    severity: 'low',
+    fix: 'Pass { secure: true, httpOnly: true, sameSite: "lax" } to res.cookie().',
+  },
 ];
 
 // ── Code-only view ───────────────────────────
@@ -167,7 +228,7 @@ const SECRET_PATTERNS: SecretPattern[] = [
 const HASH_COMMENT_EXTS = new Set(['py', 'rb', 'sh', 'bash', 'zsh', 'yaml', 'yml', 'toml', 'r', 'pl']);
 
 /** Same text with comments and string contents replaced by spaces; line and column positions stay put. */
-export function blankStringsAndComments(src: string, hashComments: boolean): string {
+export function blankStringsAndComments(src: string, hashComments: boolean, keepStrings = false): string {
   const blank = (t: string): string => t.replace(/[^\n]/g, ' ');
   let out = '';
   let i = 0;
@@ -188,7 +249,8 @@ export function blankStringsAndComments(src: string, hashComments: boolean): str
       end = Math.min(j + 1, src.length);
     }
     if (end < 0) { out += c; i++; continue; }
-    out += blank(src.slice(i, end));
+    const isString = c === '"' || c === "'" || c === '`';
+    out += keepStrings && isString ? src.slice(i, end) : blank(src.slice(i, end));
     i = end;
   }
   return out;
@@ -276,7 +338,9 @@ export function analyzeSecrets(files: ScannedFile[]): Finding[] {
     ) continue;
 
     const lines = file.content.split('\n');
-    const codeLines = blankStringsAndComments(file.content, HASH_COMMENT_EXTS.has(ext.slice(1))).split('\n');
+    const hash = HASH_COMMENT_EXTS.has(ext.slice(1));
+    const codeLines = blankStringsAndComments(file.content, hash).split('\n');
+    const noCommentLines = blankStringsAndComments(file.content, hash, true).split('\n');
     const credentialLines = new Set<number>();
 
     for (const pattern of SECRET_PATTERNS) {
@@ -288,12 +352,20 @@ export function analyzeSecrets(files: ScannedFile[]): Finding[] {
         pattern.regex.lastIndex = 0;
 
         const code = codeLines[lineIdx];
-        // A confirm rule (SQL) looks for its words inside strings only, and never on a comment-only line
-        if (pattern.confirm && code.trim() === '') continue;
+        const sqlRule = pattern.id === 'SEC-010';
+        // Rules that read code or strings never fire on a comment-only line
+        if ((pattern.confirm || pattern.noComments) && code.trim() === '') continue;
+        // SQL looks for its words inside strings only
         const target = pattern.code ? code
-          : pattern.confirm ? [...line].map((ch, k) => (code[k] === ' ' ? ch : ' ')).join('')
+          : pattern.noComments ? noCommentLines[lineIdx]
+          : sqlRule ? [...line].map((ch, k) => (code[k] === ' ' ? ch : ' ')).join('')
           : line;
-        if (pattern.regex.test(target) && (!pattern.confirm || pattern.confirm(line))) {
+        const view = pattern.code ? codeLines : pattern.noComments ? noCommentLines : lines;
+        const confirmed = !pattern.confirm || pattern.confirm(
+          sqlRule ? line : view[lineIdx],
+          view.slice(lineIdx, lineIdx + 8).join('\n'),
+        );
+        if (pattern.regex.test(target) && confirmed) {
           // One credential finding per line: the specific rules come first in
           // the list, so "jwt_secret = ..." is not also reported as a password
           if (pattern.secret) {
