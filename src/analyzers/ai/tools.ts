@@ -56,6 +56,8 @@ export interface ToolContext {
   projectRoot: string;
   projectInfo: ProjectInfo;
   staticFindings: Finding[];
+  /** Relative paths of the scanned files, so the agent can see how much is left. */
+  files?: string[];
   /** Called when finalize_audit fires; signals the loop to stop. A returned string rejects the call with that message. */
   onFinalize: (audit: FinalAuditPayload) => string | void;
 }
@@ -394,6 +396,18 @@ async function execReadDependencyManifest(ctx: ToolContext): Promise<ToolExecuti
   }
 }
 
+/** "dir (n)" for the directories holding the most of these files, largest first. */
+export function filesByDir(paths: string[], limit = 12): string {
+  const counts = new Map<string, number>();
+  for (const p of paths) {
+    const dir = path.dirname(p) === '.' ? '(root)' : path.dirname(p);
+    counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1]);
+  const shown = top.slice(0, limit).map(([d, n]) => `${d} (${n})`).join(', ');
+  return top.length > limit ? `${shown}, and ${top.length - limit} more directories` : shown;
+}
+
 // ── Tool: get_project_summary ────────────────────
 function execGetProjectSummary(ctx: ToolContext): ToolExecutionResult {
   const info = ctx.projectInfo;
@@ -408,6 +422,7 @@ function execGetProjectSummary(ctx: ToolContext): ToolExecutionResult {
     `Package manager: ${info.packageManager ?? 'unknown'}`,
     `Dependency count: ${Object.keys(info.dependencies).length}`,
   ];
+  if (ctx.files?.length) lines.push(`Files per directory: ${filesByDir(ctx.files)}`);
   return ok(lines.join('\n'));
 }
 

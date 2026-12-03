@@ -15,6 +15,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   (CWE-327), XML parsing with external entities on (CWE-611), and cookies set
   without `secure` (CWE-614).
 
+### Changed
+
+- The agentic audit can be sent back to work twice (was once) when it tries to
+  finish before half its turns and tokens are used with areas left unchecked.
+  The push-back now says how many scanned files it has read and which
+  directories hold the most unread ones, `get_project_summary` lists files per
+  directory, and the prompt asks for 8–10 files per turn. Audits use more
+  tokens: on a 360-file folder a run went from about 120k to 260k–300k tokens.
+  `--max-budget` still caps it.
+
+### Fixed
+
+- A `finalize_audit` resubmitted unchanged after a push-back could trip the
+  repeated-call breaker and lose the whole audit. Finalize calls are now exempt.
+
 ## [0.6.2] - 2026-12-03
 
 ### Fixed

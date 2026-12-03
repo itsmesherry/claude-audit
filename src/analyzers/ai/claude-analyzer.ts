@@ -221,6 +221,7 @@ export async function analyzeWithClaudeAgent(
     projectRoot: opts.projectRoot,
     projectInfo: opts.info,
     staticFindings: opts.staticFindings,
+    files: opts.files.map(f => f.relativePath),
     onFinalize: () => { /* replaced by runAgentLoop */ },
   };
 

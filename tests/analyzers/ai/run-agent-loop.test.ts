@@ -172,10 +172,13 @@ describe('runAgentLoop', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('pushes back once on an early finalize that leaves areas unchecked', async () => {
+  it('pushes back twice on early finalizes that leave areas unchecked, with read progress', async () => {
     const { ctx, tmpDir } = makeCtx();
+    ctx.files = ['index.ts', 'src/a.ts', 'src/b.ts'];
     const early = { ...validFinalPayload(), coverage: { checked: ['a.js'], not_checked: ['b.js', 'c.js'] } };
     scriptResponse(buildMessage({ toolUses: [{ id: 'tu_1', name: 'finalize_audit', input: early as any }] }));
+    scriptResponse(buildMessage({ toolUses: [{ name: 'read_file', input: { path: 'index.ts' } }] }));
+    scriptResponse(buildMessage({ toolUses: [{ id: 'tu_2', name: 'finalize_audit', input: early as any }] }));
     scriptResponse(buildMessage({ toolUses: [{ name: 'read_file', input: { path: 'index.ts' } }] }));
     scriptResponse(buildMessage({ toolUses: [{ name: 'finalize_audit', input: early as any }] }));
 
@@ -186,14 +189,15 @@ describe('runAgentLoop', () => {
       'Audit this project.',
     );
 
-    // First finalize is refused with an error tool_result; the second (still early) is accepted
-    const refusal = streamCalls[1].messages
+    // The first two finalizes are refused with error tool_results; the third (still early) is accepted
+    const refusal = (call: number, id: string) => streamCalls[call].messages
       .flatMap((m: any) => (Array.isArray(m.content) ? m.content : []))
-      .find((b: any) => b.tool_use_id === 'tu_1');
-    expect(refusal.is_error).toBe(true);
-    expect(refusal.content).toMatch(/Not finalized.*b\.js; c\.js/);
+      .find((b: any) => b.tool_use_id === id);
+    expect(refusal(1, 'tu_1').is_error).toBe(true);
+    expect(refusal(1, 'tu_1').content).toMatch(/Not finalized.*b\.js; c\.js.*read 0 of 3 scanned files/);
+    expect(refusal(3, 'tu_2').content).toMatch(/read 1 of 3 scanned files\. Most unread: src \(2\)/);
     expect(result.trace.summary.stopReason).toBe('completed');
-    expect(result.trace.summary.turns).toBe(3);
+    expect(result.trace.summary.turns).toBe(5);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
