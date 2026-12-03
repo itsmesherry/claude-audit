@@ -157,7 +157,7 @@ As a GitHub Action:
     fail-on-critical: true
 ```
 
-The action sets the outputs `score`, `grade`, `critical-count`, `high-count`, `total-findings`, `report-json` and `report-sarif`, and adds a summary table to the workflow run. The action runs the claude-audit release that matches its own ref: `@v0` follows the latest 0.x release, and `@v0.6.1` (or a commit SHA) pins both the action and the code it runs.
+The action sets the outputs `score`, `grade`, `critical-count`, `high-count`, `total-findings`, `report-json` and `report-sarif`, and adds a summary table to the workflow run. The action runs the claude-audit release that matches its own ref: `@v0` follows the latest 0.x release, and `@v0.6.2` (or a commit SHA) pins both the action and the code it runs.
 
 To see findings as code-scanning alerts and inline on pull requests, set `upload-sarif: true` and give the job `permissions: security-events: write`. Code scanning on a private repository needs GitHub Advanced Security. Findings without a file, such as "no tests found", stay in the other reports only.
 
