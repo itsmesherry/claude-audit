@@ -114,7 +114,7 @@ Usage: claude-audit [options] [path]
   --max-files <n>           Maximum files to scan (default: 500)
   --max-file-size <kb>      Skip files larger than this (default: 100)
   --max-turns <n>           Agentic mode: maximum tool-use turns (default: 25)
-  --max-budget <tokens>     Agentic mode: token ceiling, cached tokens included (default: 500000)
+  --max-budget <tokens>     Agentic mode: token ceiling; cache reads count as a tenth (default: 500000)
   --no-trace                Agentic mode: do not write agent-trace.jsonl
   -V, --verbose             Agentic mode: show token use and tool results per turn
   -q, --quiet               No progress output

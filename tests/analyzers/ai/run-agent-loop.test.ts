@@ -55,7 +55,7 @@ jest.mock('@anthropic-ai/sdk', () => {
 });
 
 // ── Import AFTER jest.mock ───────────────────────
-import { runAgentLoop } from '../../../src/analyzers/ai/agent-loop';
+import { runAgentLoop, withCacheBreakpoint } from '../../../src/analyzers/ai/agent-loop';
 import type { ToolContext, FinalAuditPayload } from '../../../src/analyzers/ai/tools';
 
 // ── Helpers to build scripted messages ──────────
@@ -266,6 +266,67 @@ describe('runAgentLoop', () => {
     expect(result.trace.summary.stopDetail).toMatch(/Hit hard ceiling of 3 turns/);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('counts cache reads at a tenth of a token against the budget', async () => {
+    const { ctx, tmpDir } = makeCtx();
+    // 100 + 100 + 5000 cache reads would be 5,200 tokens; weighted it is 700, under 1,000
+    scriptResponse(buildMessage({
+      toolUses: [{ name: 'list_files', input: { pattern: '**/*' } }],
+      usage: { input_tokens: 100, output_tokens: 100, cache_read_input_tokens: 5_000 },
+    }));
+    scriptResponse(buildMessage({ toolUses: [{ name: 'finalize_audit', input: validFinalPayload() as any }] }));
+
+    const result = await runAgentLoop(
+      ctx,
+      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 10, maxBudgetTokens: 1_000 },
+      {},
+      'Audit this project.',
+    );
+
+    expect(result.trace.summary.stopReason).toBe('completed');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('marks only the newest message for caching on each turn', async () => {
+    const { ctx, tmpDir } = makeCtx();
+    scriptResponse(buildMessage({ toolUses: [{ name: 'list_files', input: { pattern: '**/*' } }] }));
+    scriptResponse(buildMessage({ toolUses: [{ name: 'read_file', input: { path: 'index.ts' } }] }));
+    scriptResponse(buildMessage({ toolUses: [{ name: 'finalize_audit', input: validFinalPayload() as any }] }));
+
+    await runAgentLoop(
+      ctx,
+      { apiKey: 'test', model: 'claude-sonnet-4-6', maxTurns: 10, maxBudgetTokens: 500_000 },
+      {},
+      'Audit this project.',
+    );
+
+    const marked = (call: number) => streamCalls[call].messages.flatMap((m: any, i: number) =>
+      (Array.isArray(m.content) ? m.content : []).filter((b: any) => b.cache_control).map(() => i));
+    // One breakpoint per request, always on the last message, never left behind on older ones
+    for (let call = 0; call < streamCalls.length; call++) {
+      expect(marked(call)).toEqual([streamCalls[call].messages.length - 1]);
+    }
+    expect(streamCalls.length).toBe(3);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('withCacheBreakpoint marks the last block without changing the history', () => {
+    const history: any[] = [
+      { role: 'user', content: 'Audit this project.' },
+      { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'x' }, { type: 'tool_result', tool_use_id: 'b', content: 'y' }] },
+    ];
+    const before = JSON.stringify(history);
+    const sent: any[] = withCacheBreakpoint(history);
+    expect(sent[2].content[1].cache_control).toEqual({ type: 'ephemeral' });
+    expect(sent[2].content[0].cache_control).toBeUndefined();
+    expect(JSON.stringify(history)).toBe(before);
+    // A string first message becomes one cached text block
+    expect(withCacheBreakpoint([history[0]])[0].content).toEqual([
+      { type: 'text', text: 'Audit this project.', cache_control: { type: 'ephemeral' } },
+    ]);
   });
 
   it('stops with max_budget when cumulative tokens exceed the ceiling', async () => {

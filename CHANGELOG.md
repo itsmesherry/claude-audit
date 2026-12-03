@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- The agentic audit now prompt-caches the whole conversation, not only the
+  system prompt and tool list, so earlier turns are read from the cache instead
+  of billed again. On a 360-file folder the cache-hit rate went from about 25%
+  to about 85%, and the cost per audit from about $0.55 to about $0.33.
+- `--max-budget` counts cache reads as a tenth of a token, roughly what they
+  cost, so the same budget now buys more turns.
+
 ## [0.7.0] - 2026-12-03
 
 ### Added
