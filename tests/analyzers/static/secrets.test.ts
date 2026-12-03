@@ -429,4 +429,39 @@ describe('analyzeSecrets', () => {
       expect(analyzeSecrets([makeFile('src/db.ts', line)]).some(f => f.cwe === 'CWE-89')).toBe(false);
     });
   });
+
+  describe('Node / Express rules (#13)', () => {
+    const cwes = (content: string, file = 'src/app.js') =>
+      analyzeSecrets([makeFile(file, content)]).map(f => f.cwe);
+
+    it.each([
+      ['CWE-78', 'exec with a variable', 'exec(`ls ${req.query.dir}`, cb);', 'exec("ls -la", cb);'],
+      ['CWE-78', 'child_process.execSync with concatenation', "child_process.execSync('ping ' + host);", "child_process.execSync('git status');"],
+      ['CWE-78', 'require(...).exec', "require('child_process').exec(cmd);", 'const m = pattern.exec(input);'],
+      ['CWE-601', 'redirect to a request value', 'res.redirect(req.query.next);', "res.redirect('/login');"],
+      ['CWE-601', 'redirect with a status code', 'res.redirect(302, req.body.url);', 'res.redirect(302, safeUrl(req.body.url));'],
+      ['CWE-328', 'MD5 hash', "crypto.createHash('md5').update(pw)", "crypto.createHash('sha256').update(pw)"],
+      ['CWE-328', 'SHA-1 hash', 'createHash("sha1")', 'createHash("sha512")'],
+      ['CWE-327', 'deprecated createCipher', "crypto.createCipher('aes192', key)", "crypto.createCipheriv('aes-256-gcm', key, iv)"],
+      ['CWE-327', 'DES cipher', "crypto.createCipheriv('des-ede3-cbc', key, iv)", "crypto.createCipheriv('aes-128-cbc', key, iv)"],
+      ['CWE-327', 'ECB mode', "crypto.createCipheriv('aes-128-ecb', key, null)", "crypto.createCipheriv('aes-128-ctr', key, iv)"],
+      ['CWE-611', 'XXE via noent', 'libxmljs.parseXml(body, { noent: true });', 'libxmljs.parseXml(body, { noent: false });'],
+      ['CWE-614', 'cookie without secure', "res.cookie('sid', token, { httpOnly: true });", "res.cookie('sid', token, { httpOnly: true, secure: true });"],
+    ])('%s: flags %s, not the safe form', (cwe, _label, vulnerable, safe) => {
+      expect(cwes(vulnerable)).toContain(cwe);
+      expect(cwes(safe)).not.toContain(cwe);
+    });
+
+    it('reads a cookie options object that spans lines', () => {
+      const safe = "res.cookie('sid', token, {\n  httpOnly: true,\n  secure: process.env.NODE_ENV === 'production',\n});";
+      const unsafe = "res.cookie('sid', token, {\n  httpOnly: true,\n});\nres.json({ secure: true });";
+      expect(cwes(safe)).not.toContain('CWE-614');
+      expect(cwes(unsafe)).toContain('CWE-614');
+    });
+
+    it('ignores these patterns in comments', () => {
+      const content = "// createHash('md5') is weak\n/* res.redirect(req.query.next) */\n// exec(cmd)";
+      expect(cwes(content)).toEqual([]);
+    });
+  });
 });
