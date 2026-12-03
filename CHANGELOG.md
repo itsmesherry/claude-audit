@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-03
+
 ### Fixed
 
 - SARIF rules now use the highest `security-severity` among all findings sharing
@@ -175,7 +177,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - First release.
 
-[Unreleased]: https://github.com/itsmesherry/claude-audit/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/itsmesherry/claude-audit/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/itsmesherry/claude-audit/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/itsmesherry/claude-audit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/itsmesherry/claude-audit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/itsmesherry/claude-audit/compare/v0.3.0...v0.4.0
