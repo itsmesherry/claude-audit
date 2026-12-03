@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- The secret scan skipped any path that merely contained `fixtures` or
+  `__mocks__` (for example `src/fixtures-loader/`). It now skips only folders
+  with exactly those names.
+
+### Security
+
+- The static scan now checks `.env`, `.env.*`, `.npmrc` and `.pypirc` files that
+  git would commit (tracked, or untracked and not gitignored) and reports each
+  credential in them as critical. Findings name the variable, never its value,
+  and these files are still never sent to the model. Gitignored env files and
+  `.env.example`-style templates are left alone.
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed

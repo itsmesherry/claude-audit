@@ -1,4 +1,8 @@
-import { analyzeSecrets } from '../../../src/analyzers/static/secrets';
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { analyzeSecrets, analyzeEnvFiles } from '../../../src/analyzers/static/secrets';
 import type { ScannedFile } from '../../../src/core/types';
 
 function makeFile(relativePath: string, content: string): ScannedFile {
@@ -202,6 +206,14 @@ describe('analyzeSecrets', () => {
       expect(analyzeSecrets(files)).toEqual([]);
     });
 
+    it('scans folders whose names only contain "fixtures" or "__mocks__"', () => {
+      const files = [
+        makeFile('src/fixtures-loader/config.ts', 'const api_key = "sk1234567890abcdef";'),
+        makeFile('api/__mocks__real/auth.ts', 'const password = "supersecret123";'),
+      ];
+      expect(analyzeSecrets(files).map(f => f.file).sort()).toEqual(['api/__mocks__real/auth.ts', 'src/fixtures-loader/config.ts']);
+    });
+
     it('skips __mocks__ files', () => {
       const files = [makeFile('tests/__mocks__/auth.ts', 'const password = "supersecret123";')];
       expect(analyzeSecrets(files)).toEqual([]);
@@ -316,6 +328,49 @@ describe('analyzeSecrets', () => {
       expect(affectedFiles.has('src/a.ts')).toBe(true);
       expect(affectedFiles.has('src/b.ts')).toBe(true);
       expect(affectedFiles.has('src/c.ts')).toBe(false);
+    });
+  });
+
+  describe('analyzeEnvFiles', () => {
+    // Built at runtime so this file holds no credential-looking literal
+    const value = 'live' + 'x'.repeat(20);
+    let root: string;
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'env-files-'));
+      git('init', '-q');
+    });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    it('reports a tracked .env key as critical without its value', async () => {
+      fs.writeFileSync(path.join(root, '.env'), `PORT=3000\nSTRIPE_SECRET_KEY=${value}\n`);
+      git('add', '.env');
+      const findings = await analyzeEnvFiles(root);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({ severity: 'critical', file: '.env', line: 2, cwe: 'CWE-798' });
+      expect(JSON.stringify(findings)).not.toContain(value);
+    });
+
+    it('reports an untracked .env that is not gitignored', async () => {
+      fs.writeFileSync(path.join(root, '.env.local'), `export API_TOKEN="${value}"\n`);
+      expect(await analyzeEnvFiles(root)).toHaveLength(1);
+    });
+
+    it('falls back to the root .gitignore outside a git repository', async () => {
+      fs.rmSync(path.join(root, '.git'), { recursive: true, force: true });
+      fs.writeFileSync(path.join(root, '.gitignore'), '.env\n');
+      fs.writeFileSync(path.join(root, '.env'), `API_KEY=${value}\n`);
+      fs.writeFileSync(path.join(root, '.env.production'), `API_KEY=${value}\n`);
+      expect((await analyzeEnvFiles(root)).map(f => f.file)).toEqual(['.env.production']);
+    });
+
+    it('stays quiet about a gitignored .env, templates and placeholders', async () => {
+      fs.writeFileSync(path.join(root, '.gitignore'), '.env\n');
+      fs.writeFileSync(path.join(root, '.env'), `API_KEY=${value}\n`);
+      fs.writeFileSync(path.join(root, '.env.example'), `API_KEY=${value}\n`);
+      fs.writeFileSync(path.join(root, '.npmrc'), 'AUTH_TOKEN=${NPM_TOKEN}\nPASSWORD=changeme123\n');
+      expect(await analyzeEnvFiles(root)).toEqual([]);
     });
   });
 });

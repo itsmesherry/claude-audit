@@ -5,7 +5,7 @@
 import { scoreToGrade } from './types';
 import type { AuditReport, CategoryScore, AuditOptions, Finding, AuditCategory, AgentTrace, AuditCoverage, DismissedFinding, Severity } from './types';
 import { scanProject } from './scanner';
-import { analyzeSecrets } from '../analyzers/static/secrets';
+import { analyzeSecrets, analyzeEnvFiles } from '../analyzers/static/secrets';
 import { analyzeDependencies } from '../analyzers/static/dependencies';
 import { analyzeComplexity } from '../analyzers/static/complexity';
 import { analyzeWithClaude, analyzeWithClaudeAgent } from '../analyzers/ai/claude-analyzer';
@@ -98,7 +98,7 @@ export async function runAudit(
 
   // ── 2. Static analysis ────────────────────
   onProgress('Running static security analysis...');
-  const secretFindings = analyzeSecrets(files);
+  const secretFindings = [...analyzeSecrets(files), ...await analyzeEnvFiles(options.path)];
 
   onProgress('Analyzing dependencies...');
   const depFindings = analyzeDependencies(info);

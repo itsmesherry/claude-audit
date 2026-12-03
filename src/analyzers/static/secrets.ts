@@ -2,6 +2,11 @@
 //  claude-audit — Static Security Analyzer
 // ─────────────────────────────────────────────
 
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import fg from 'fast-glob';
+import ignore from 'ignore';
 import type { ScannedFile, Finding } from '../../core/types';
 
 interface SecretPattern {
@@ -195,11 +200,13 @@ export function analyzeSecrets(files: ScannedFile[]): Finding[] {
     const ext = '.' + file.relativePath.split('.').pop()?.toLowerCase();
     if (SKIP_EXTENSIONS.has(ext)) continue;
 
-    // Skip .env.example, test fixture files, and the analyzer/reporter source files themselves
+    // Skip .env.example, test fixture folders, and the analyzer/reporter source files themselves.
+    // Folders match whole path segments, so src/fixtures-loader/ is still scanned.
+    const segments = file.relativePath.split(/[\\/]/);
     if (
       file.relativePath.includes('.env.example') ||
-      file.relativePath.includes('fixtures') ||
-      file.relativePath.includes('__mocks__') ||
+      segments.includes('fixtures') ||
+      segments.includes('__mocks__') ||
       file.relativePath.includes('analyzers/static/secrets') ||
       file.relativePath.includes('analyzers/static/dependencies')
     ) continue;
@@ -242,6 +249,75 @@ export function analyzeSecrets(files: ScannedFile[]): Finding[] {
   }
 
   return deduplicateFindings(findings);
+}
+
+// ── Env files ────────────────────────────────
+// The scanner skips dotfiles, and its files go to the model in --fast mode, so
+// env files are read here only: findings name the variable, never its value.
+
+const ENV_FILE_GLOBS = ['**/.env', '**/.env.*', '**/.npmrc', '**/.pypirc'];
+const ENV_TEMPLATE = /\.(example|sample|template|dist)$/i;
+const ASSIGNMENT = /^\s*(?:export\s+)?([^=#\s][^=]*?)\s*[=:]\s*(.*?)\s*$/;
+const SECRET_NAME = /key|secret|token|passw|pwd|credential|auth/i;
+const PLACEHOLDER = /^(\$\{|<|your[_-]|changeme|x{4,}|\*+$)/i;
+
+/** Env-file paths git would commit: tracked, or untracked and not ignored. */
+function committable(root: string, candidates: string[]): Set<string> {
+  try {
+    const out = execFileSync(
+      'git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...candidates],
+      { cwd: root, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    return new Set(out.split('\0').filter(Boolean));
+  } catch {
+    // Not a git repository: fall back to the root .gitignore
+    const ig = ignore();
+    const gi = path.join(root, '.gitignore');
+    if (fs.existsSync(gi)) ig.add(fs.readFileSync(gi, 'utf-8'));
+    return new Set(candidates.filter(c => !ig.ignores(c)));
+  }
+}
+
+export async function analyzeEnvFiles(projectRoot: string): Promise<Finding[]> {
+  const root = path.resolve(projectRoot);
+  const candidates = (await fg(ENV_FILE_GLOBS, {
+    cwd: root,
+    dot: true,
+    onlyFiles: true,
+    followSymbolicLinks: false,
+    ignore: ['**/node_modules/**', '**/.git/**'],
+  })).filter(p => !ENV_TEMPLATE.test(p));
+  if (candidates.length === 0) return [];
+
+  const findings: Finding[] = [];
+  // ponytail: gitignored env files are skipped silently; that is where they belong
+  for (const rel of committable(root, candidates)) {
+    let content: string;
+    try {
+      if (fs.statSync(path.join(root, rel)).size > 1024 * 1024) continue;
+      content = fs.readFileSync(path.join(root, rel), 'utf-8');
+    } catch { continue; }
+
+    content.split('\n').forEach((line, i) => {
+      const m = ASSIGNMENT.exec(line);
+      if (!m || !SECRET_NAME.test(m[1])) return;
+      const value = m[2].replace(/^(["'])(.*)\1$/, '$2');
+      if (value.length < 8 || PLACEHOLDER.test(value)) return;
+      findings.push({
+        id: `SEC-016-${findings.length}`,
+        category: 'security',
+        severity: 'critical',
+        title: 'Credential in an env file git will commit',
+        description: `${m[1]} in ${rel} holds a credential, and the file is not gitignored, so it is (or will be) in the repository.`,
+        file: rel,
+        line: i + 1,
+        snippet: `${m[1]}=************`,
+        fix: `Add ${rel} to .gitignore (and \`git rm --cached ${rel}\` if it is tracked), then rotate the credential if it was ever pushed.`,
+        cwe: 'CWE-798',
+      });
+    });
+  }
+  return findings;
 }
 
 function deduplicateFindings(findings: Finding[]): Finding[] {
