@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     .option('--static', 'Run static analysis only (no AI)')
     .option('--fast', 'Use one-shot AI mode (no agentic loop). Faster & cheaper but shallower.', false)
     .option('--max-turns <n>', 'Max tool-use iterations for agentic mode', createPositiveIntParser(program, '--max-turns'), 25)
-    .option('--max-budget <tokens>', 'Hard ceiling on total tokens (input+output, cached included) per agentic audit', createPositiveIntParser(program, '--max-budget'), 500000)
+    .option('--max-budget <tokens>', 'Hard ceiling on tokens per agentic audit (cache reads count as a tenth of a token)', createPositiveIntParser(program, '--max-budget'), 500000)
     .option('--no-trace', 'Do not write agent-trace.jsonl (trace is on by default in agentic mode)')
     .option('-V, --verbose', 'Show per-turn token spend, tool durations, and result previews', false)
     .option('--output-dir <dir>', 'Directory for report files (default: .claude-audit/)')

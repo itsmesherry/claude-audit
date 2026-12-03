@@ -216,6 +216,33 @@ export function readProgress(trace: ToolCallRecord[], files: string[] | undefine
   return `You have read ${files.length - unread.length} of ${files.length} scanned files. Most unread: ${filesByDir(unread, 5)}. `;
 }
 
+/**
+ * The messages to send, with a cache breakpoint on the last block of the newest
+ * message, so every earlier turn is read from the prompt cache. The stored history
+ * is not changed: a breakpoint left on old messages would pile up past the API's 4.
+ */
+export function withCacheBreakpoint(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  if (messages.length === 0) return messages;
+  const last = messages[messages.length - 1];
+  const blocks = typeof last.content === 'string'
+    ? [{ type: 'text' as const, text: last.content }]
+    : last.content;
+  if (blocks.length === 0) return messages;
+  const marked = [
+    ...blocks.slice(0, -1),
+    { ...blocks[blocks.length - 1], cache_control: { type: 'ephemeral' as const } },
+  ] as Anthropic.MessageParam['content'];
+  return [...messages.slice(0, -1), { ...last, content: marked }];
+}
+
+/** Cache reads cost about a tenth of an input token (less on current models), so they count that much. */
+export const CACHE_READ_WEIGHT = 0.1;
+
+/** Tokens charged against --max-budget. */
+export function budgetUsed(t: { input: number; output: number; cacheRead: number; cacheCreation: number }): number {
+  return Math.round(t.input + t.output + t.cacheCreation + t.cacheRead * CACHE_READ_WEIGHT);
+}
+
 // ── Main loop ────────────────────────────────────
 export async function runAgentLoop(
   ctx: ToolContext,
@@ -233,7 +260,7 @@ export async function runAgentLoop(
   let pushBacks = 0;
   let turn = 0;
   ctx.onFinalize = (p) => {
-    const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
+    const totalTokens = budgetUsed({ input: inputTokens, output: outputTokens, cacheRead: cacheReadTokens, cacheCreation: cacheCreationTokens });
     const rejection = pushBacks >= MAX_PUSH_BACKS ? null
       : earlyFinalizeRejection(p, turn, opts.maxTurns, totalTokens, opts.maxBudgetTokens, readProgress(trace, ctx.files));
     if (rejection) { pushBacks++; return rejection; }
@@ -267,7 +294,8 @@ export async function runAgentLoop(
       hooks.onTurnStart?.({ turn, maxTurns: opts.maxTurns });
       hooks.onProgress?.(`Claude is reasoning (turn ${turn}/${opts.maxTurns}, ${inputTokens + outputTokens} tokens used)...`);
 
-      // Build the request. Prompt-cache the stable parts: system prompt + tool defs.
+      // Build the request. The system breakpoint caches tools + system prompt;
+      // withCacheBreakpoint caches the conversation up to the newest message.
       // The SDK accepts system as a string OR as a content-block array with cache_control.
       const systemBlocks = [
         {
@@ -285,7 +313,7 @@ export async function runAgentLoop(
           max_tokens: 16000,
           system: systemBlocks,
           tools,
-          messages,
+          messages: withCacheBreakpoint(messages),
         });
         finalMessage = await stream.finalMessage();
       } catch (e) {
@@ -306,9 +334,9 @@ export async function runAgentLoop(
       cacheReadTokens += uExtra.cache_read_input_tokens ?? 0;
       cacheCreationTokens += uExtra.cache_creation_input_tokens ?? 0;
 
-      // Hard budget ceiling — stop before next call if we're over. Cached
-      // tokens are reported separately from input_tokens, so count them too.
-      const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
+      // Hard budget ceiling — stop before next call if we're over. Cached tokens are
+      // reported separately from input_tokens; cache reads count at what they cost.
+      const totalTokens = budgetUsed({ input: inputTokens, output: outputTokens, cacheRead: cacheReadTokens, cacheCreation: cacheCreationTokens });
       if (totalTokens > opts.maxBudgetTokens) {
         stopReason = 'max_budget';
         stopDetail = `Token budget exceeded: ${totalTokens} > ${opts.maxBudgetTokens}`;
@@ -472,7 +500,7 @@ export async function runAgentLoop(
       // than keeps exploring. Client-side analogue of the task-budgets beta —
       // a soft signal the model uses to pace itself.
       const turnProgress = turn / opts.maxTurns;
-      const tokenProgress = (inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens) / opts.maxBudgetTokens;
+      const tokenProgress = budgetUsed({ input: inputTokens, output: outputTokens, cacheRead: cacheReadTokens, cacheCreation: cacheCreationTokens }) / opts.maxBudgetTokens;
       const turnContent: (Anthropic.ToolResultBlockParam | Anthropic.TextBlockParam)[] = [...toolResults];
       if (turnProgress >= 0.7 || tokenProgress >= 0.7) {
         const remainingTurns = opts.maxTurns - turn;
