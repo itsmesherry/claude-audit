@@ -181,5 +181,44 @@ describe('CLI', () => {
       expect(exitCode).toBe(2);
       expect(stderr).toContain("unknown output format 'pdf'");
     });
+
+    it.each(['--max-files', '--max-file-size', '--max-turns', '--max-budget'])(
+      'rejects zero for %s with exit code 2',
+      (flag) => {
+        const { stderr, exitCode } = run(['--static', '--json', flag, '0', '.']);
+        expect(exitCode).toBe(2);
+        expect(stderr).toContain(flag);
+        expect(stderr).toContain('positive integer');
+      },
+    );
+
+    it.each([
+      ['negative integer', '-5'],
+      ['decimal number', '1.5'],
+      ['non-numeric string', 'abc'],
+      ['trailing non-digits', '10px'],
+      ['empty string', ''],
+      ['unsafe integer overflow', '99999999999999999999'],
+    ])('rejects %s (%s) for --max-files with exit code 2', (_label, badValue) => {
+      const { stderr, exitCode } = run(['--static', '--json', `--max-files=${badValue}`, '.']);
+      expect(exitCode).toBe(2);
+      expect(stderr).toContain('--max-files');
+      expect(stderr).toContain('positive integer');
+    });
+
+    it('accepts valid positive integers for numeric CLI options', () => {
+      const { stdout, exitCode } = run([
+        '--static',
+        '--json',
+        '--max-files', '1',
+        '--max-file-size', '50',
+        '--max-turns', '5',
+        '--max-budget', '1000',
+        '.',
+      ]);
+      expect(exitCode).toBeLessThanOrEqual(1);
+      const report = JSON.parse(stdout);
+      expect(report.project.totalFiles).toBe(1);
+    });
   });
 });

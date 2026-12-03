@@ -24,6 +24,20 @@ const { version: VERSION } = require('../package.json');
 const VALID_OUTPUTS: string[] = ['terminal', 'markdown', 'html', 'json', 'sarif'];
 const VALID_CATEGORIES: string[] = ['security', 'quality', 'performance', 'architecture', 'dependencies', 'testing', 'documentation'];
 
+function createPositiveIntParser(program: Command, flag: string): (value: string) => number {
+  return (value: string): number => {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      program.error(`error: invalid value '${value}' for '${flag}'. Expected a positive integer.`, { exitCode: 2 });
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      program.error(`error: invalid value '${value}' for '${flag}'. Expected a positive integer.`, { exitCode: 2 });
+    }
+    return parsed;
+  };
+}
+
 async function main(): Promise<void> {
   const program = new Command();
 
@@ -36,12 +50,12 @@ async function main(): Promise<void> {
     .option('-o, --output <formats>', 'Output formats: terminal,markdown,html,json,sarif (comma-separated)', 'terminal,markdown,html')
     .option('-c, --categories <cats>', 'Audit only specific categories (security,quality,performance,architecture,dependencies,testing,documentation)')
     .option('-m, --model <model>', 'Claude model to use', 'claude-sonnet-5-5')
-    .option('--max-files <n>', 'Maximum files to scan', '500')
-    .option('--max-file-size <kb>', 'Maximum file size in KB to include', '100')
+    .option('--max-files <n>', 'Maximum files to scan', createPositiveIntParser(program, '--max-files'), 500)
+    .option('--max-file-size <kb>', 'Maximum file size in KB to include', createPositiveIntParser(program, '--max-file-size'), 100)
     .option('--static', 'Run static analysis only (no AI)')
     .option('--fast', 'Use one-shot AI mode (no agentic loop). Faster & cheaper but shallower.', false)
-    .option('--max-turns <n>', 'Max tool-use iterations for agentic mode', '25')
-    .option('--max-budget <tokens>', 'Hard ceiling on total tokens (input+output, cached included) per agentic audit', '500000')
+    .option('--max-turns <n>', 'Max tool-use iterations for agentic mode', createPositiveIntParser(program, '--max-turns'), 25)
+    .option('--max-budget <tokens>', 'Hard ceiling on total tokens (input+output, cached included) per agentic audit', createPositiveIntParser(program, '--max-budget'), 500000)
     .option('--no-trace', 'Do not write agent-trace.jsonl (trace is on by default in agentic mode)')
     .option('-V, --verbose', 'Show per-turn token spend, tool durations, and result previews', false)
     .option('--output-dir <dir>', 'Directory for report files (default: .claude-audit/)')
@@ -97,13 +111,13 @@ Examples:
     output: outputFormats,
     categories,
     model: (opts['model'] as string) ?? 'claude-sonnet-5-5',
-    maxFiles: parseInt(opts['maxFiles'] as string) || 500,
-    maxFileSize: parseInt(opts['maxFileSize'] as string) || 100,
+    maxFiles: opts['maxFiles'] as number,
+    maxFileSize: opts['maxFileSize'] as number,
     noAi: !!opts['static'],
     quiet: !!opts['quiet'],
     agentic,
-    maxTurns: parseInt(opts['maxTurns'] as string) || 25,
-    maxBudgetTokens: parseInt(opts['maxBudget'] as string) || 500000,
+    maxTurns: opts['maxTurns'] as number,
+    maxBudgetTokens: opts['maxBudget'] as number,
     // Commander sets `trace` to false when --no-trace is passed, true otherwise.
     trace: opts['trace'] !== false,
   };
@@ -242,7 +256,7 @@ Examples:
     if (outputFormats.includes('sarif') && !opts['json']) {
       const sarifPath = path.join(reportDir, 'audit-report.sarif');
       generateSarifReport(report, sarifPath);
-      if (!options.quiet) {
+      if (!opts['json'] && !options.quiet) {
         console.log(chalk.gray(`  wrote ${shown(sarifPath)}`));
       }
     }
