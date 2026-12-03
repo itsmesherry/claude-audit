@@ -18,6 +18,10 @@ interface SecretPattern {
   cwe?: string;
   /** The matched line holds a credential, so every string literal on it is masked. */
   secret?: boolean;
+  /** Match against code only: comments and string contents are blanked first. */
+  code?: boolean;
+  /** Extra check on the raw line once the regex has matched. */
+  confirm?: (line: string) => boolean;
 }
 
 const SECRET_PATTERNS: SecretPattern[] = [
@@ -97,6 +101,7 @@ const SECRET_PATTERNS: SecretPattern[] = [
     id: 'SEC-009',
     name: 'eval() Usage',
     cwe: 'CWE-95',
+    code: true,
     regex: /\beval\s*\(/g,
     severity: 'high',
     fix: 'Avoid eval(). Use JSON.parse() for JSON, or restructure to avoid dynamic code execution.',
@@ -105,7 +110,9 @@ const SECRET_PATTERNS: SecretPattern[] = [
     id: 'SEC-010',
     name: 'SQL String Concatenation (Injection Risk)',
     cwe: 'CWE-89',
-    regex: /(?:execute|query|cursor\.execute)\s*\(\s*(?:f["']|["'].*?\+|\`.*?\$\{)/gi,
+    // Prefilter on SQL words; sqlBuiltFromInput decides
+    regex: /\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WHERE|ORDER\s+BY|GROUP\s+BY|VALUES)\b/i,
+    confirm: sqlBuiltFromInput,
     severity: 'high',
     fix: 'Use parameterized queries or an ORM. Never concatenate user input into SQL strings.',
   },
@@ -113,6 +120,7 @@ const SECRET_PATTERNS: SecretPattern[] = [
     id: 'SEC-011',
     name: 'dangerouslySetInnerHTML (XSS Risk)',
     cwe: 'CWE-79',
+    code: true,
     regex: /dangerouslySetInnerHTML/g,
     severity: 'medium',
     fix: 'Sanitize content with DOMPurify before using dangerouslySetInnerHTML.',
@@ -121,6 +129,7 @@ const SECRET_PATTERNS: SecretPattern[] = [
     id: 'SEC-012',
     name: 'Insecure Math.random() for Security',
     cwe: 'CWE-338',
+    code: true,
     regex: /(?:token|secret|password|key|salt|hash|nonce|csrf|session|auth).*Math\.random\(\)|Math\.random\(\).*(?:token|secret|password|key|salt|hash|nonce|csrf|session|auth)/gi,
     severity: 'low',
     fix: 'Use crypto.randomBytes() or crypto.randomUUID() for security-sensitive randomness.',
@@ -144,11 +153,66 @@ const SECRET_PATTERNS: SecretPattern[] = [
     id: 'SEC-015',
     name: 'subprocess shell=True (Command Injection)',
     cwe: 'CWE-78',
+    code: true,
     regex: /subprocess\.\w+\([^)]*shell\s*=\s*True/g,
     severity: 'high',
     fix: 'Use shell=False and pass arguments as a list to prevent command injection.',
   },
 ];
+
+// ── Code-only view ───────────────────────────
+// ponytail: a character scanner, not a parser. A JS regex literal holding a
+// quote (/["']/) blanks the rest of its line; a tokenizer fixes that if it matters.
+
+const HASH_COMMENT_EXTS = new Set(['py', 'rb', 'sh', 'bash', 'zsh', 'yaml', 'yml', 'toml', 'r', 'pl']);
+
+/** Same text with comments and string contents replaced by spaces; line and column positions stay put. */
+export function blankStringsAndComments(src: string, hashComments: boolean): string {
+  const blank = (t: string): string => t.replace(/[^\n]/g, ' ');
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    const n = src[i + 1];
+    let end = -1;
+    if ((c === '/' && n === '/') || (hashComments && c === '#')) {
+      end = src.indexOf('\n', i);
+      if (end < 0) end = src.length;
+    } else if (c === '/' && n === '*') {
+      end = src.indexOf('*/', i + 2);
+      end = end < 0 ? src.length : end + 2;
+    } else if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      // Plain quotes end at a newline (unterminated); template literals may span lines
+      while (j < src.length && src[j] !== c && (c === '`' || src[j] !== '\n')) j += src[j] === '\\' ? 2 : 1;
+      end = Math.min(j + 1, src.length);
+    }
+    if (end < 0) { out += c; i++; continue; }
+    out += blank(src.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+
+// ── SQL built from input ─────────────────────
+// A value counts as safe when it goes through an escaper or a numeric cast.
+const SAFE_SQL_VALUE = /^(?:[\w$]+\.)*(?:escape\w*|quote\w*|format|Number|parseInt|parseFloat|int|float)\s*\(|^\d+$|^["'`]/;
+
+/** True when a line with SQL text splices in a value that is not escaped. */
+export function sqlBuiltFromInput(line: string): boolean {
+  const values: string[] = [];
+  const operand = String.raw`[\w$]+(?:\.[\w$]+|\[[^\]]*\])*(?:\s*\([^()]*\))?`;
+  // "..." + value   and   value + "..."
+  for (const m of line.matchAll(new RegExp(String.raw`["'\`]\s*\+\s*(${operand})`, 'g'))) values.push(m[1]);
+  for (const m of line.matchAll(new RegExp(String.raw`(${operand})\s*\+\s*["'\`]`, 'g'))) values.push(m[1]);
+  // `... ${value} ...`
+  for (const m of line.matchAll(/\$\{([^}]*)\}/g)) values.push(m[1].trim());
+  // Python f"... {value}", "..." % value, "...".format(value)
+  for (const m of line.matchAll(/\bf(["'])(?:(?!\1).)*?\{([^}]*)\}/g)) values.push(m[2].trim());
+  for (const m of line.matchAll(/["']\s*%\s*\(?\s*([\w$.]+)/g)) values.push(m[1]);
+  for (const m of line.matchAll(/["']\.format\(\s*([^)]*)\)/g)) values.push(m[1].trim());
+  return values.some(v => v.length > 0 && !SAFE_SQL_VALUE.test(v));
+}
 
 const SKIP_EXTENSIONS = new Set([
   '.md', '.txt', '.png', '.jpg', '.jpeg', '.gif', '.svg',
@@ -212,6 +276,7 @@ export function analyzeSecrets(files: ScannedFile[]): Finding[] {
     ) continue;
 
     const lines = file.content.split('\n');
+    const codeLines = blankStringsAndComments(file.content, HASH_COMMENT_EXTS.has(ext.slice(1))).split('\n');
     const credentialLines = new Set<number>();
 
     for (const pattern of SECRET_PATTERNS) {
@@ -222,7 +287,13 @@ export function analyzeSecrets(files: ScannedFile[]): Finding[] {
         const line = lines[lineIdx];
         pattern.regex.lastIndex = 0;
 
-        if (pattern.regex.test(line)) {
+        const code = codeLines[lineIdx];
+        // A confirm rule (SQL) looks for its words inside strings only, and never on a comment-only line
+        if (pattern.confirm && code.trim() === '') continue;
+        const target = pattern.code ? code
+          : pattern.confirm ? [...line].map((ch, k) => (code[k] === ' ' ? ch : ' ')).join('')
+          : line;
+        if (pattern.regex.test(target) && (!pattern.confirm || pattern.confirm(line))) {
           // One credential finding per line: the specific rules come first in
           // the list, so "jwt_secret = ..." is not also reported as a password
           if (pattern.secret) {

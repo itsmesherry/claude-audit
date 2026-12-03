@@ -12,6 +12,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The secret scan skipped any path that merely contained `fixtures` or
   `__mocks__` (for example `src/fixtures-loader/`). It now skips only folders
   with exactly those names.
+- `eval()`, `dangerouslySetInnerHTML`, `Math.random()` and `shell=True` rules
+  no longer fire on text inside comments or strings, such as a prompt that
+  mentions `eval(`.
+- The SQL injection rule now catches SQL built with `+`, template literals,
+  f-strings, `%` and `.format()` in any call or variable, not just inside
+  `query(`/`execute(`, and leaves values passed through an escaper
+  (`escapeIdentifier`, `mysql.escape`, `Number()`) or placeholders alone.
 
 ### Security
 
